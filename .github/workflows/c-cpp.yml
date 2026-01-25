@@ -25,7 +25,8 @@ jobs:
     - name: Build
       run: cmake --build ${{github.workspace}}/build --config Release
 
-    - name: Test Execution
+    - name: Test Execution (Headless)
       run: |
+        export SDL_VIDEODRIVER=dummy
         cd build
         ./rasterizer --version || echo "App built successfully"
