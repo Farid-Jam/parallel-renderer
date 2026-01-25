@@ -3,11 +3,12 @@
 #include <iostream>
 #include <cmath>
 #include <iostream>
+#include <string>
 
 constexpr float WINDOW_W = 1280;
 constexpr float WINDOW_H = 720;
 
-int main(int argc char** argv) {
+int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--version") {
         std::cout << "v1.0\n";
         return 0;
