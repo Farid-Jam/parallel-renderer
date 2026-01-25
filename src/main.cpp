@@ -2,11 +2,17 @@
 #include <SDL.h>
 #include <iostream>
 #include <cmath>
+#include <iostream>
 
 constexpr float WINDOW_W = 1280;
 constexpr float WINDOW_H = 720;
 
-int main() {
+int main(int argc char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--version") {
+        std::cout << "v1.0\n";
+        return 0;
+    }
+    
     try {
         my_renderer::Renderer app(WINDOW_W, WINDOW_H);
         app.run();
