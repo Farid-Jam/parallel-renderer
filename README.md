@@ -15,7 +15,7 @@ flowchart TD
     subgraph Rasterization_Stage [Row 2: Coordinate Transformation]
         direction LR
         C -->|Projection| D(<b>Clip Space</b>)
-        D -->|Persp Divide| E(<b>NDC</b>)
+        D -->|Perspective Divide| E(<b>NDC</b>)
         E -->|Viewport| F[<b>Screen Space</b>]
     end
 
