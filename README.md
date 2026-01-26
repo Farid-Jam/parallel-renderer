@@ -41,7 +41,7 @@ The geometry stage handles the transformation of raw mesh data into viewable 3D 
 * **View Transform**: The engine multiplies World Space vertices by the **View Matrix** (The inverse of the camera's transform) to align the world to the user's perspective.
 * **Lighting Calculation**: For **Flat shading**, face normals are computed per triangle. The brightness is determined by the dot product between the face normal and the light direction.
 
-# **Coordinate Transformation **
+# **Coordinate Transformation**
 This stage creates the 3D perspective effect and maps geometry to the 2D screen:
 * **Projection**: Vertices are multipled by a custom **Projection Matrix**, transforming them from View Space to **Clip Space**. This defines the camera frustum and handles the field of view (FOV).
 * **Perspective Divide**: The engines divides the vector's xyz componenets by its homogenous w component. This nonlinear operation creates perspective foreshadowing and results in **Normalized Device Coordinates (NDC)**.
