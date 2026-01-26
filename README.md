@@ -1,6 +1,6 @@
 # Multi-Threaded CPU Rendering Engine
 ![Statue of Greek muse Erato](images/erato-statue.png)
-A high-performance, zero dependency 3D graphics pipeline built from scratch in C++. This project simulates the functionality of a hardware GPU (Vertex Shader &rarr Rasterizer &rarr Fragment Shader) entirely in software, leveraging multi-core parallelism, SIMD, and cache-aware architecture to achieve real-time framerates without graphics API like OpenGL.
+A high-performance, zero dependency 3D graphics pipeline built from scratch in C++. This project simulates the functionality of a hardware GPU (Vertex Shader → Rasterizer → Fragment Shader) entirely in software, leveraging multi-core parallelism, SIMD, and cache-aware architecture to achieve real-time framerates without graphics API like OpenGL.
 
 ## The Pipeline
 ```mermaid
