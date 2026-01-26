@@ -1,8 +1,8 @@
-# Multi-Threaded CPU Rendering Engine
+# **Multi-Threaded CPU Rendering Engine**
 ![Statue of Greek muse Erato](images/erato-statue.png)
 A high-performance, zero dependency 3D graphics pipeline built from scratch in C++. This project simulates the functionality of a hardware GPU (Vertex Shader → Rasterizer → Fragment Shader) entirely in software, leveraging multi-core parallelism, SIMD, and cache-aware architecture to achieve real-time framerates without graphics API like OpenGL.
 
-## The Pipeline
+## **The Pipeline**
 ```mermaid
 flowchart TD
     subgraph Geometry_Stage [Geometry & Lighting]
@@ -34,3 +34,22 @@ flowchart TD
     style Rasterization_Stage fill:#fff3e0,stroke:#e65100,stroke-width:2px,color:black
     style Fragment_Stage fill:#f3e5f5,stroke:#4a148c,stroke-width:2px,color:black
 ```
+# **Geometry & Lighting**
+The geometry stage handles the transformation of raw mesh data into viewable 3D coordinates:
+* **Mesh Loading**: Raw vertices are pasred from `.OBJ` files using the OBJLoader.
+* **World Transform**: Vertices are multiplied by a **Model Matrix**, applying translation, rotation, and scaling to place the object into the scene.
+* **View Transform**: The engine multiplies World Space vertices by the **View Matrix** (The inverse of the camera's transform) to align the world to the user's perspective.
+* **Lighting Calculation**: For **Flat shading**, face normals are computed per triangle. The brightness is determined by the dot product between the face normal and the light direction.
+
+# **Coordinate Transformation **
+This stage creates the 3D perspective effect and maps geometry to the 2D screen:
+* **Projection**: Vertices are multipled by a custom **Projection Matrix**, transforming them from View Space to **Clip Space**. This defines the camera frustum and handles the field of view (FOV).
+* **Perspective Divide**: The engines divides the vector's xyz componenets by its homogenous w component. This nonlinear operation creates perspective foreshadowing and results in **Normalized Device Coordinates (NDC)**.
+* **Viewport Transform**: The NDC values (ranging from -1 to 1) are remapped to **Screen Space** pixel coordinates, finalizing the position for every vertex on the monitor.
+
+# **Rasterization & Output**
+This stage handles the high-performance conversion of geometry into image data:
+* **Tile-Based Multi-Threading** The screen is divided into non-overlapping tiles, which are processed concurrently by worker threads. This approach optimizes **CPU Cache Locality **(L1/L2) and eliminates the need for mutex locks on the frame buffer.
+* **Barycentric Rasterization**: The engine uses edge functions and barycentric math to determine pixel coverage and interpolate attributes across the triangle surface.
+* ** Depth Testing (Z-Buffering)**: To solve the visibility problem, every pixel checks its depth ($z$-value) against a global Z-Buffer. Only the closest fragments are drawn, ensuring solid objects correctly block those behind them.
+* **Pixel Output**: The final calculated color, derived from the flat shading model, is written to the linear pixel array (SDL Surface), which is then blitted to the window.
