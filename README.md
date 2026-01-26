@@ -5,21 +5,21 @@ A high-performance, zero dependency 3D graphic's pipeline built from scratch in 
 ## The Pipeline
 ```mermaid
 flowchart TD
-    subgraph Geometry_Stage [Row 1: Geometry & Lighting]
+    subgraph Geometry_Stage [Geometry & Lighting]
         direction LR
         A[<b>Raw Vertices</b>] -->|Model Matrix| B(<b>World Pos</b>)
         B -->|View Matrix| C(<b>View Space</b>)
         C -->|Face Normal| L[<b>Lighting Calc</b><br/>Flat Shading]
     end
 
-    subgraph Rasterization_Stage [Row 2: Coordinate Transformation]
+    subgraph Rasterization_Stage [Coordinate Transformation]
         direction LR
         C -->|Projection| D(<b>Clip Space</b>)
         D -->|Perspective Divide| E(<b>NDC</b>)
         E -->|Viewport| F[<b>Screen Space</b>]
     end
 
-    subgraph Fragment_Stage [Row 3: Rasterization & Output]
+    subgraph Fragment_Stage [Rasterization & Output]
         direction LR
         F --> G{<b>Tile Binning</b>}
         G --> H[<b>Barycentric</b>]
@@ -30,6 +30,8 @@ flowchart TD
     %% Connect the rows
     L --> K
     F --> G
+
+    % 'color' = #00000000
 
     style Geometry_Stage fill:#e1f5fe,stroke:#01579b,stroke-width:2px
     style Rasterization_Stage fill:#fff3e0,stroke:#e65100,stroke-width:2px
