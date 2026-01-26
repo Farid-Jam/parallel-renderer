@@ -4,7 +4,7 @@ A high-performance, zero dependency 3D graphic's pipeline built from scratch in 
 
 ## The Pipeline
 ```mermaid
-flowchart TD
+flowchart LR
     subgraph Geometry_Stage [Geometry Stage]
         A[<b>Raw Vertices</b><br/>Local Space] -->|Model Matrix| B(<b>World Position</b><br/>Global Coords)
         B -->|View Matrix| C(<b>View Space</b><br/>Camera Coords)
