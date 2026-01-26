@@ -4,26 +4,32 @@ A high-performance, zero dependency 3D graphic's pipeline built from scratch in 
 
 ## The Pipeline
 ```mermaid
-flowchart LR
-    subgraph Geometry_Stage [Geometry Stage]
-        A[<b>Raw Vertices</b><br/>Local Space] -->|Model Matrix| B(<b>World Position</b><br/>Global Coords)
-        B -->|View Matrix| C(<b>View Space</b><br/>Camera Coords)
-        C -->|Projection Matrix| D(<b>Clip Space</b><br/>Homogeneous Coords)
-        D -->|Perspective Divide| E(<b>NDC</b><br/>Normalized Device Coords)
+flowchart TD
+    subgraph Geometry_Stage [Row 1: Geometry & Lighting]
+        direction LR
+        A[<b>Raw Vertices</b>] -->|Model Matrix| B(<b>World Pos</b>)
+        B -->|View Matrix| C(<b>View Space</b>)
+        C -->|Face Normal| L[<b>Lighting Calc</b><br/>Flat Shading]
     end
 
-    subgraph Rasterization_Stage [Rasterization Stage]
-        E -->|Viewport Transform| F[<b>Screen Space</b><br/>Pixel Coords]
-        F --> G{<b>Tile Assignment</b><br/>Multi-threaded Binning}
-        G --> H[<b>Barycentric Traversal</b><br/>Per-Tile Rasterization]
+    subgraph Rasterization_Stage [Row 2: Coordinate Transformation]
+        direction LR
+        C -->|Projection| D(<b>Clip Space</b>)
+        D -->|Persp Divide| E(<b>NDC</b>)
+        E -->|Viewport| F[<b>Screen Space</b>]
     end
 
-    subgraph Fragment_Stage [Fragment & Shading Stage]
-        H -->|Interpolate Attributes| I[<b>Fragment Data</b><br/>Normal, UV, WorldPos]
-        I --> J{<b>Depth Test</b><br/>Z-Buffer Check}
-        J -->|Pass| K[<b>Flat Shading</b><br/Solid Triangle Colour]
-        K --> L[<b>Pixel Buffer</b><br/>Final Color]
+    subgraph Fragment_Stage [Row 3: Rasterization & Output]
+        direction LR
+        F --> G{<b>Tile Binning</b>}
+        G --> H[<b>Barycentric</b>]
+        H --> J{<b>Depth Test</b>}
+        J -->|Pass| K[<b>Pixel Buffer</b>]
     end
+
+    %% Connect the rows
+    L --> K
+    F --> G
 
     style Geometry_Stage fill:#e1f5fe,stroke:#01579b,stroke-width:2px
     style Rasterization_Stage fill:#fff3e0,stroke:#e65100,stroke-width:2px
