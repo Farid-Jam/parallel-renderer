@@ -21,7 +21,7 @@ flowchart TD
     subgraph Fragment_Stage [Fragment & Shading Stage]
         H -->|Interpolate Attributes| I[<b>Fragment Data</b><br/>Normal, UV, WorldPos]
         I --> J{<b>Depth Test</b><br/>Z-Buffer Check}
-        J -->|Pass| K[<b>Phong Lighting</b><br/>Ambient + Diffuse + Specular]
+        J -->|Pass| K[<b>Flat Shading</b><br/Solid Triangle Colour]
         K --> L[<b>Pixel Buffer</b><br/>Final Color]
     end
 
