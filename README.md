@@ -1,5 +1,5 @@
 # **Multi-Threaded CPU Rendering Engine**
-![Rotating statue of Greek muse Erato](demo.gif)
+![Rotating statue of Greek muse Erato](images/demo.gif)
 
 **[▶ Run in browser](https://software-renderer-demo.netlify.app/)**
 
