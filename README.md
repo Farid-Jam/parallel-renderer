@@ -1,6 +1,6 @@
 # **Multi-Threaded CPU Rendering Engine**
 <p align="center">
-  <img src="https://i.imgur.com/qgncOIO.gif" width="800">
+  <img src="images/demo_small.gif>
 </p>
 
 **[▶ Run in browser](https://software-renderer-demo.netlify.app/)**
