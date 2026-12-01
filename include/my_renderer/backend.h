@@ -17,9 +17,18 @@ namespace my_renderer {
         size_t visibleTriangles = 0;
     };
 
+    // How a parallel backend hands work items (tiles, vertex blocks, chunks) to threads.
+    enum class Schedule {
+        Static,     // each thread gets one contiguous block of items (like OpenMP schedule(static))
+        Dynamic     // threads take the next item from a shared counter (like OpenMP schedule(dynamic, 1))
+    };
+
+    inline const char* scheduleName(Schedule s) { return s == Schedule::Static ? "static" : "dynamic"; }
+
     struct BackendConfig {
-        int threads = 1;      // worker threads (ignored by the sequential backend)
-        int tileSize = 64;    // square tile edge in pixels
+        int threads = 1;                        // threads (ignored by the sequential backend)
+        int tileSize = 64;                      // square tile edge in pixels
+        Schedule schedule = Schedule::Dynamic;  // ignored by the sequential backend
     };
 
     // A complete renderer implementation. Backends differ only in how they

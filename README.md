@@ -11,7 +11,7 @@ This project compares parallelization strategies for a 3D software rasterizer wr
 |---|---|---|
 | Sequential (baseline) | `--backend seq` | ✅ |
 | OpenMP | `--backend omp` | planned |
-| POSIX threads | `--backend pthreads` | planned |
+| POSIX threads | `--backend pthreads` | ✅ |
 | CUDA | `--backend cuda` | planned |
 
 All backends are measured with the same headless benchmark across resolutions, scene complexities, thread counts and tile sizes.
@@ -81,6 +81,7 @@ visible triangles (median): 193192 of 412498
 | `--backend NAME` | `seq` | backend to run |
 | `--threads N` | all cores | worker threads (ignored by `seq`) |
 | `--tile-size N` | 64 | tile edge in pixels |
+| `--schedule MODE` | `dynamic` | `static` (one contiguous block of work items per thread) or `dynamic` (shared counter) |
 | `--res WxH` | 1280x720 | resolution |
 | `--model PATH` | Erato | `.obj` model |
 | `--sphere N` | – | generated UV sphere with ~N triangles (tunable scene complexity) |
@@ -138,6 +139,16 @@ tools/imgdiff.cpp image comparison
 tests/            unit tests
 third_party/stb/  stb_image (vendored)
 ```
+
+### Pthreads backend
+
+[`src/backends/pthreads.cpp`](src/backends/pthreads.cpp) uses the raw POSIX API (`pthread_create`, `pthread_mutex_t`, `pthread_cond_t`):
+
+* **Persistent pool**: `threads − 1` workers are created once and reused every frame; the calling thread works as thread 0.
+* **Barriers** separate the five stages. They're built from a mutex and condition variable, since macOS has no `pthread_barrier_t`.
+* **Work items** per stage: tiles (clear, raster), blocks of 4,096 vertices (transform) and triangle chunks (setup, bin). Each item writes only its own output, so stages need no locks.
+* **`--schedule static`** gives each thread one contiguous block of items. **`--schedule dynamic`** has threads take the next item from an atomic counter, which balances uneven tiles.
+* Output is bit-identical to `seq` (unit-tested for 1, 3 and 8 threads with both schedules). The tests also run clean under ThreadSanitizer.
 
 ### Adding a backend
 

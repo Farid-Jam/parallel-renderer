@@ -1,6 +1,6 @@
 // Interactive viewer. WASD / Space / Shift to move, mouse to look, Esc to quit.
 //
-//   ./rasterizer [--backend NAME] [--threads N] [--tile-size N] [--model PATH]
+//   ./rasterizer [--backend NAME] [--threads N] [--tile-size N] [--schedule static|dynamic] [--model PATH]
 //                [--shading flat|smooth] [--textures on|off]
 
 #include "my_renderer/backend.h"
@@ -32,6 +32,12 @@ int main(int argc, char** argv) {
             if (a == "--backend") backendName = argv[++i];
             else if (a == "--threads") cfg.threads = std::stoi(argv[++i]);
             else if (a == "--tile-size") cfg.tileSize = std::stoi(argv[++i]);
+            else if (a == "--schedule") {
+                std::string m = argv[++i];
+                if (m == "static") cfg.schedule = my_renderer::Schedule::Static;
+                else if (m == "dynamic") cfg.schedule = my_renderer::Schedule::Dynamic;
+                else throw std::invalid_argument("--schedule expects static or dynamic");
+            }
             else if (a == "--model") modelPath = argv[++i];
             else if (a == "--shading") {
                 std::string m = argv[++i];
