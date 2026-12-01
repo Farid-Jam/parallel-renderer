@@ -25,3 +25,6 @@ compile_commands.json
 # Benchmark output
 results/
 *.ppm
+
+# Downloaded at configure time by CMake FetchContent
+assets/models/erato/
