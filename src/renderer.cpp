@@ -6,8 +6,10 @@
 #include <stdexcept>
 
 namespace my_renderer {
-    Renderer::Renderer(int w, int h, std::shared_ptr<const MeshData> meshData, std::unique_ptr<Backend> be)
-        : mesh(std::move(meshData)), backend(std::move(be)), framebuffer(w, h), width(w), height(h) {
+    Renderer::Renderer(int w, int h, std::shared_ptr<const MeshData> meshData, std::unique_ptr<Backend> be,
+        const Mat4& modelMatrix, Shading shadingMode, bool useTextures)
+        : mesh(std::move(meshData)), backend(std::move(be)), framebuffer(w, h), width(w), height(h),
+          shading(shadingMode), textures(useTextures) {
         if (SDL_Init(SDL_INIT_VIDEO) < 0) throw std::runtime_error(SDL_GetError());
 
         window = SDL_CreateWindow("Software Rasterizer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -21,7 +23,7 @@ namespace my_renderer {
         SDL_SetRelativeMouseMode(SDL_TRUE);
         camera.aspectRatio = static_cast<float>(width) / height;
         projM = project(camera.fov, camera.farPlane, camera.nearPlane, camera.aspectRatio);
-        modelM = translate(0, -5, -20);
+        modelM = modelMatrix;
         viewM = camera.getViewMatrix();
     }
 
@@ -84,10 +86,11 @@ namespace my_renderer {
 
     void Renderer::render() {
         FrameParams params;
-        params.mvp = projM * viewM * modelM;
+        params.setTransforms(modelM, viewM, projM);
         params.nearPlane = camera.nearPlane;
         params.farPlane = camera.farPlane;
-        params.colour = 0xFFFFFFFFu;
+        params.shading = shading;
+        params.textures = textures;
 
         FrameStats stats;
         backend->render(*mesh, params, framebuffer, stats);

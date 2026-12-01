@@ -33,6 +33,8 @@ namespace {
         int tileSize = 64;
         float orbitDegrees = 360.0f;
         float fov = 60.0f;
+        Shading shading = Shading::Smooth;
+        bool textures = true;
         std::string csv;
         std::string dump;
         std::string label;
@@ -58,6 +60,8 @@ namespace {
             "  --warmup N         unmeasured warm-up frames (default 5)\n"
             "  --orbit DEG        camera orbit covered by the measured frames (default 360)\n"
             "  --fov DEG          vertical field of view (default 60)\n"
+            "  --shading MODE     flat | smooth (default smooth)\n"
+            "  --textures on|off  use material textures (default on)\n"
             "\n"
             "Output\n"
             "  --csv FILE         append a summary row to FILE (header written if new)\n"
@@ -100,6 +104,18 @@ namespace {
             else if (a == "--csv") o.csv = v;
             else if (a == "--dump") o.dump = v;
             else if (a == "--label") o.label = v;
+            else if (a == "--shading") {
+                std::string m = v;
+                if (m == "flat") o.shading = Shading::Flat;
+                else if (m == "smooth") o.shading = Shading::Smooth;
+                else throw std::invalid_argument("--shading expects flat or smooth");
+            }
+            else if (a == "--textures") {
+                std::string m = v;
+                if (m == "on") o.textures = true;
+                else if (m == "off") o.textures = false;
+                else throw std::invalid_argument("--textures expects on or off");
+            }
             else throw std::invalid_argument("unknown option " + a + " (see --help)");
         }
         if (o.width <= 0 || o.height <= 0) throw std::invalid_argument("resolution must be positive");
@@ -122,7 +138,9 @@ namespace {
         p.farPlane = dist + 2.0f * scene.radius;
         Mat4 view = lookAt(eye, scene.center, {0.0f, 1.0f, 0.0f});
         Mat4 proj = project(o.fov, p.farPlane, p.nearPlane, static_cast<float>(o.width) / o.height);
-        p.mvp = proj * view;
+        p.setTransforms(identity(), view, proj);
+        p.shading = o.shading;
+        p.textures = o.textures;
         return p;
     }
 
@@ -139,6 +157,8 @@ namespace {
         for (const auto& x : s) out.push_back(static_cast<double>(f(x)));
         return out;
     }
+
+    const char* shadingName(Shading s) { return s == Shading::Flat ? "flat" : "smooth"; }
 
     std::string csvEscape(const std::string& s) {
         if (s.find_first_of(",\"\n") == std::string::npos) return s;
@@ -160,9 +180,10 @@ int main(int argc, char** argv) {
         cfg.tileSize = o.tileSize;
         auto backend = makeBackend(o.backend, cfg);
 
-        std::printf("backend=%s threads=%d res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d frames=%d (+%d warmup)\n",
+        std::printf("backend=%s threads=%d res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s frames=%d (+%d warmup)\n",
             backend->name().c_str(), backend->threads(), o.width, o.height, scene.description.c_str(),
-            numTris, scene.mesh.vertices.size(), o.tileSize, o.frames, o.warmup);
+            numTris, scene.mesh.vertices.size(), o.tileSize, shadingName(o.shading), o.textures ? "on" : "off",
+            o.frames, o.warmup);
 
         Framebuffer fb(o.width, o.height);
         std::vector<FrameStats> samples;
@@ -206,13 +227,14 @@ int main(int argc, char** argv) {
             std::ofstream out(o.csv, std::ios::app);
             if (!out) throw std::runtime_error("could not open " + o.csv);
             if (!exists) {
-                out << "label,backend,threads,width,height,scene,triangles,visible_triangles,tile_size,frames,warmup,"
+                out << "label,backend,threads,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,frames,warmup,"
                        "total_median_ms,total_mean_ms,total_min_ms,total_max_ms,total_stddev_ms,"
                        "clear_ms,transform_ms,setup_ms,bin_ms,raster_ms\n";
             }
             out << csvEscape(o.label) << ',' << backend->name() << ',' << backend->threads() << ','
                 << o.width << ',' << o.height << ',' << csvEscape(scene.description) << ',' << numTris << ','
-                << visibleMed << ',' << o.tileSize << ',' << o.frames << ',' << o.warmup << ','
+                << visibleMed << ',' << o.tileSize << ',' << shadingName(o.shading) << ','
+                << (o.textures ? "on" : "off") << ',' << o.frames << ',' << o.warmup << ','
                 << med << ',' << mean << ',' << mn << ',' << mx << ',' << stddev << ','
                 << clearMed << ',' << xformMed << ',' << setupMed << ',' << binMed << ',' << rasterMed << '\n';
         }

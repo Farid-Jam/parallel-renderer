@@ -95,6 +95,26 @@ namespace my_renderer {
         }};
     }
 
+    // Inverse-transpose of the upper-left 3x3 of `m` (for transforming normals),
+    // returned as a Mat4 with no translation.
+    inline Mat4 normalMatrix(const Mat4& m) {
+        float a = m.m[0][0], b = m.m[0][1], c = m.m[0][2];
+        float d = m.m[1][0], e = m.m[1][1], f = m.m[1][2];
+        float g = m.m[2][0], h = m.m[2][1], i = m.m[2][2];
+        // Cofactor matrix; inverse-transpose = cofactors / determinant.
+        float c00 = e * i - f * h, c01 = -(d * i - f * g), c02 = d * h - e * g;
+        float c10 = -(b * i - c * h), c11 = a * i - c * g, c12 = -(a * h - b * g);
+        float c20 = b * f - c * e, c21 = -(a * f - c * d), c22 = a * e - b * d;
+        float det = a * c00 + b * c01 + c * c02;
+        float s = det != 0.0f ? 1.0f / det : 0.0f;
+        return Mat4 {{
+            {c00 * s, c01 * s, c02 * s, 0.0f},
+            {c10 * s, c11 * s, c12 * s, 0.0f},
+            {c20 * s, c21 * s, c22 * s, 0.0f},
+            {0.0f, 0.0f, 0.0f, 1.0f}
+        }};
+    }
+
     inline float toRadians(float degrees) {
         return degrees * M_PI / 180;
     }

@@ -22,21 +22,31 @@ Every backend runs the same five stages per frame. The stage functions live in [
 
 ```mermaid
 flowchart LR
-    A[Clear<br/>colour + depth] --> B[Transform<br/>vertices → clip space]
-    B --> C[Setup<br/>clip · divide · cull · light · bbox]
-    C --> D[Bin<br/>triangles → screen tiles]
-    D --> E[Raster<br/>edge functions + depth test per tile]
+    A[Clear<br/>colour + depth] --> B[Transform<br/>clip-space positions,<br/>world-space normals]
+    B --> C[Setup<br/>reject · clip · divide · cull<br/>snap · light · bbox]
+    C --> D[Bin<br/>screen triangles → tiles]
+    D --> E[Raster<br/>fixed-point edges · depth test<br/>texture · lighting]
 ```
 
 | Stage | Work | Natural parallelism |
 |---|---|---|
 | Clear | every pixel | over pixels / tiles |
-| Transform | `MVP × position` for every vertex | over vertices |
-| Setup | frustum reject, perspective divide, back-face cull, flat lighting, screen bbox | over triangles |
-| Bin | append each visible triangle to every tile its bbox overlaps | over triangles (per-thread bins) |
-| Raster | barycentric coverage + depth test, clipped to the tile | over tiles; tiles never share pixels, so no locks |
+| Transform | position → clip space, normal → world space | over vertices |
+| Setup | frustum reject, near-plane + guard-band clipping, perspective divide, back-face cull, snap to fixed point, flat lighting, bbox | over chunks of triangles |
+| Bin | append each screen triangle to every tile its bbox overlaps | over chunks |
+| Raster | coverage (top-left fill rule), depth test, perspective-correct texture + normal interpolation, lighting | over tiles; tiles never share pixels, so no locks |
 
-**Determinism:** a tile's bin must list triangles in increasing index order. If threads bin contiguous triangle ranges and concatenate their bins in range order, every CPU backend produces a bit-identical image for the same tile size, which `imgdiff` can verify.
+**Chunks:** input triangles are split into fixed chunks of 16,384. Setup and binning for a chunk write only to that chunk's own triangle list and bins (clipping can turn one triangle into several, so lists vary in length). Any thread can process any chunk in any order.
+
+**Determinism:** the raster stage walks chunks in index order, and coverage uses exact integer edge functions on vertices snapped to 1/256 pixel. Images are therefore bit-identical for any thread count, scheduling or tile size, which `imgdiff` can verify.
+
+### Rendering features
+* **Clipping** against the near plane (triangles through the camera are kept, not dropped) and a guard band (keeps fixed-point maths in range).
+* **Top-left fill rule**: pixels on a shared edge are drawn by exactly one triangle, with no gaps or double-drawing.
+* **Lighting in world space**: one directional light, Lambert diffuse plus ambient. `flat` uses face normals, `smooth` interpolates vertex normals per pixel.
+* **Perspective-correct interpolation** of normals and texture coordinates.
+* **Materials and textures**: `.mtl` diffuse colour (`Kd`) and texture (`map_Kd`), bilinear filtering, repeat wrapping. Images are decoded with the vendored [stb_image](third_party/stb).
+* **Normals**: computed from the geometry when the OBJ has none, or when the file's normals don't match the surface (as with the Erato scan).
 
 ## **Building**
 
@@ -60,10 +70,10 @@ cd build
 ```
 
 ```
-backend=seq threads=1 res=1280x720 scene=erato.obj triangles=412498 vertices=1237494 tile=64 frames=20 (+5 warmup)
-frame ms: median 18.685  mean 19.081  min 17.857  max 20.826  stddev 0.958  (53.5 fps)
-stage median ms: clear 0.147  transform 1.218  setup 6.648  bin 1.423  raster 9.151
-visible triangles (median): 193188 of 412498
+backend=seq threads=1 res=1280x720 scene=erato.obj triangles=412498 vertices=1237494 tile=64 shading=smooth textures=on frames=20 (+5 warmup)
+frame ms: median 28.550  mean 28.973  min 27.760  max 31.564  stddev 1.073  (35.0 fps)
+stage median ms: clear 0.151  transform 5.971  setup 10.835  bin 0.772  raster 10.864
+visible triangles (median): 193192 of 412498
 ```
 
 | Option | Default | Meaning |
@@ -77,6 +87,8 @@ visible triangles (median): 193188 of 412498
 | `--instances N` | 1 | copies of the mesh on a grid |
 | `--frames N` / `--warmup N` | 100 / 5 | measured / unmeasured frames |
 | `--orbit DEG` | 360 | camera orbit covered by the measured frames |
+| `--shading MODE` | `smooth` | `flat` (per-triangle) or `smooth` (per-pixel) lighting |
+| `--textures on\|off` | `on` | use material textures |
 | `--csv FILE` | – | append a summary row (median / mean / min / max / stddev and per-stage medians) |
 | `--dump FILE.ppm` | – | write the last frame as an image |
 | `--label TEXT` | – | free-form tag stored in the CSV |
@@ -90,10 +102,18 @@ visible triangles (median): 193188 of 412498
 ./imgdiff ref.ppm cuda.ppm --tolerance 1 --max-pixels 100
 ```
 
+### Unit tests
+
+```bash
+./tests          # or: ctest --test-dir build
+```
+
+Covers the fill rule (shared edges, watertight fans), near-plane and guard-band clipping, perspective-correct interpolation (against an exact ray–plane intersection), world-space lighting, OBJ/MTL/texture loading, texture sampling, tile-size determinism and image I/O.
+
 ## **Interactive Viewer**
 
 ```bash
-./rasterizer [--backend NAME] [--threads N] [--tile-size N] [--model PATH]
+./rasterizer [--backend NAME] [--threads N] [--tile-size N] [--model PATH] [--shading flat|smooth] [--textures on|off]
 ```
 
 WASD to move, Space / Shift for up / down, mouse to look, Esc to quit. The window title shows the backend's frame time.
@@ -102,17 +122,21 @@ WASD to move, Space / Shift for up / down, mouse to look, Esc to quit. The windo
 
 ```
 include/my_renderer/
-  pipeline.h      shared stage functions (transform, setup, bin, raster)
+  pipeline.h      shared stage functions (transform, setup, bin, raster), FrameParams
   backend.h       Backend interface, FrameStats, makeBackend()
   backends.h      factory declarations for each backend
   framebuffer.h   colour + depth buffers, Tile
   scene.h         OBJ / generated sphere scenes, instancing
+  mesh.h          MeshData, materials, textures, OBJ loading
 src/
   pipeline.cpp
+  mesh.cpp, texture.cpp   OBJ + MTL loading, texture decoding
   backends/       sequential.cpp, factory.cpp  (omp / pthreads / cuda go here)
   bench_main.cpp  headless benchmark
   main.cpp, renderer.cpp   SDL viewer
 tools/imgdiff.cpp image comparison
+tests/            unit tests
+third_party/stb/  stb_image (vendored)
 ```
 
 ### Adding a backend

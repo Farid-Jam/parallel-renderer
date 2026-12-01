@@ -25,11 +25,14 @@ jobs:
     - name: Build
       run: cmake --build ${{github.workspace}}/build --config Release -j
 
+    - name: Unit tests
+      run: ctest --test-dir ${{github.workspace}}/build --output-on-failure
+
     - name: Smoke test (headless benchmark)
       working-directory: ${{github.workspace}}/build
       run: |
         ./rasterizer --version
         ./bench --sphere 20000 --res 320x240 --frames 3 --warmup 1 --dump a.ppm --csv smoke.csv
-        ./bench --sphere 20000 --res 320x240 --frames 3 --warmup 1 --dump b.ppm
+        ./bench --sphere 20000 --res 320x240 --frames 3 --warmup 1 --tile-size 16 --dump b.ppm
         ./imgdiff a.ppm b.ppm
         cat smoke.csv
