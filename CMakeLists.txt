@@ -35,10 +35,12 @@ add_library(renderer_core STATIC
     src/image.cpp
     src/mesh.cpp
     src/camera.cpp
+    src/texture.cpp
     src/backends/factory.cpp
     src/backends/sequential.cpp
 )
 target_include_directories(renderer_core PUBLIC include)
+target_include_directories(renderer_core SYSTEM PRIVATE third_party/stb)
 target_compile_definitions(renderer_core PUBLIC RENDERER_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
 
 # ---- Headless benchmark ----
@@ -48,6 +50,12 @@ target_link_libraries(bench PRIVATE renderer_core)
 # ---- Image comparison tool ----
 add_executable(imgdiff tools/imgdiff.cpp)
 target_link_libraries(imgdiff PRIVATE renderer_core)
+
+# ---- Unit tests ----
+enable_testing()
+add_executable(tests tests/test_main.cpp)
+target_link_libraries(tests PRIVATE renderer_core)
+add_test(NAME unit_tests COMMAND tests)
 
 # ---- Interactive viewer ----
 if(BUILD_INTERACTIVE)

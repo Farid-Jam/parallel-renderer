@@ -58,6 +58,8 @@ namespace my_renderer {
                 m.indices.insert(m.indices.end(), {a + 1, b + 1, b});
             }
         }
+        m.materials.push_back(Material{});
+        m.triangleMaterials.assign(m.indices.size() / 3, 0u);
         return m;
     }
 
@@ -93,6 +95,9 @@ namespace my_renderer {
         Scene scene;
         scene.mesh.vertices.reserve(totalVerts);
         scene.mesh.indices.reserve(base.indices.size() * n);
+        scene.mesh.triangleMaterials.reserve(base.triangleMaterials.size() * n);
+        scene.mesh.materials = std::move(base.materials);
+        scene.mesh.textures = std::move(base.textures);
         for (int k = 0; k < n; ++k) {
             Vec3 offset = {
                 (k % side - (side - 1) * 0.5f) * spacing,
@@ -105,6 +110,8 @@ namespace my_renderer {
                 scene.mesh.vertices.push_back(v);
             }
             for (uint32_t idx : base.indices) scene.mesh.indices.push_back(firstVertex + idx);
+            scene.mesh.triangleMaterials.insert(scene.mesh.triangleMaterials.end(),
+                base.triangleMaterials.begin(), base.triangleMaterials.end());
         }
         boundingSphere(scene.mesh, scene.center, scene.radius);
 

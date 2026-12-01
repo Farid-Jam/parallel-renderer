@@ -12,7 +12,8 @@ namespace my_renderer {
     // Interactive SDL viewer (WASD + mouse) that renders through any Backend.
     class Renderer {
         public:
-            Renderer(int width, int height, std::shared_ptr<const MeshData> mesh, std::unique_ptr<Backend> backend);
+            Renderer(int width, int height, std::shared_ptr<const MeshData> mesh, std::unique_ptr<Backend> backend,
+                Shading shading = Shading::Smooth, bool textures = true);
             ~Renderer();
             Renderer(const Renderer&) = delete;
             Renderer& operator=(const Renderer&) = delete;
@@ -35,6 +36,8 @@ namespace my_renderer {
             Mat4 modelM;
             Mat4 viewM;
             Mat4 projM;
+            Shading shading;
+            bool textures;
 
             double accumulatedMs = 0.0;
             int accumulatedFrames = 0;
