@@ -6,6 +6,7 @@
 #include "my_renderer/backend.h"
 #include "my_renderer/renderer.h"
 #include "my_renderer/scene.h"
+#include "my_renderer/transformations.h"
 #include <SDL.h>
 #include <algorithm>
 #include <iostream>
@@ -47,11 +48,18 @@ int main(int argc, char** argv) {
             else throw std::invalid_argument("unknown option " + a);
         }
 
-        auto mesh = my_renderer::MeshData::fromOBJ(modelPath);
-        if (!mesh) throw std::runtime_error("could not load model: " + modelPath);
+        // buildScene centres the model and scales it to a unit bounding sphere, so any
+        // OBJ appears at the same size regardless of the units it was modelled in.
+        my_renderer::SceneSpec spec;
+        spec.model = modelPath;
+        auto mesh = std::make_shared<my_renderer::MeshData>(std::move(my_renderer::buildScene(spec).mesh));
+
+        // Radius 10 world units, 16 units in front of the starting camera: fits the
+        // 90-degree field of view and stays inside the far plane.
+        const my_renderer::Mat4 model = my_renderer::translate(0.0f, 0.0f, -16.0f) * my_renderer::scale(10.0f, 10.0f, 10.0f);
 
         my_renderer::Renderer app(WINDOW_W, WINDOW_H, mesh, my_renderer::makeBackend(backendName, cfg),
-            shading, textures);
+            model, shading, textures);
         app.run();
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;

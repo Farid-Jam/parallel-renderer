@@ -7,7 +7,7 @@
 
 namespace my_renderer {
     Renderer::Renderer(int w, int h, std::shared_ptr<const MeshData> meshData, std::unique_ptr<Backend> be,
-        Shading shadingMode, bool useTextures)
+        const Mat4& modelMatrix, Shading shadingMode, bool useTextures)
         : mesh(std::move(meshData)), backend(std::move(be)), framebuffer(w, h), width(w), height(h),
           shading(shadingMode), textures(useTextures) {
         if (SDL_Init(SDL_INIT_VIDEO) < 0) throw std::runtime_error(SDL_GetError());
@@ -23,7 +23,7 @@ namespace my_renderer {
         SDL_SetRelativeMouseMode(SDL_TRUE);
         camera.aspectRatio = static_cast<float>(width) / height;
         projM = project(camera.fov, camera.farPlane, camera.nearPlane, camera.aspectRatio);
-        modelM = translate(0, -5, -20);
+        modelM = modelMatrix;
         viewM = camera.getViewMatrix();
     }
 
