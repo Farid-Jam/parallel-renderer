@@ -10,7 +10,7 @@ This project compares parallelization strategies for a 3D software rasterizer wr
 | Backend | Flag | Status |
 |---|---|---|
 | Sequential (baseline) | `--backend seq` | ✅ |
-| OpenMP | `--backend omp` | planned |
+| OpenMP | `--backend omp` | ✅ |
 | POSIX threads | `--backend pthreads` | ✅ |
 | CUDA | `--backend cuda` | planned |
 
@@ -58,6 +58,14 @@ cmake --build build -j
 ```
 
 Pass `-DBUILD_INTERACTIVE=OFF` to build only the headless tools (no SDL needed), for example on a GPU server.
+
+OpenMP is off by default. Use `-DENABLE_OPENMP=ON` during configuration in a compiler that supports OpenMP. For a simple Visual Studio Code build, run the following:
+
+```powershell
+cmake -S . -B build -DBUILD_INTERACTIVE=OFF -DENABLE_OPENMP=ON
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
 
 ## **Benchmarking**
 
@@ -149,6 +157,15 @@ third_party/stb/  stb_image (vendored)
 * **Work items** per stage: tiles (clear, raster), blocks of 4,096 vertices (transform) and triangle chunks (setup, bin). Each item writes only its own output, so stages need no locks.
 * **`--schedule static`** gives each thread one contiguous block of items. **`--schedule dynamic`** has threads take the next item from an atomic counter, which balances uneven tiles.
 * Output is bit-identical to `seq` (unit-tested for 1, 3 and 8 threads with both schedules). The tests also run clean under ThreadSanitizer.
+
+### OpenMP Backend
+
+[`src/backends/openmp.cpp`](src/backends/openmp.cpp) uses the OpenMP API:
+
+* **Work items:** tiles for clearing and rasterization, blocks of up to 4096 vertices, and triangle chunks for setup and binning.
+* **Synchronization:** each stage uses an OpenMP `parallel for` to distribute work. All iterations finish before the next stage begins.
+* **Scheduling:** **`--schedule static`** assigns work at the start, **`--schedule dynamic`** assigns work one item at a time as threads finish.
+* When OpenMP is enabled, the unit tests compare its colour and depth buffers against `seq` with 1, 3, and 8 threads for both schedules.
 
 ### Adding a backend
 
