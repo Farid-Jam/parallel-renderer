@@ -31,6 +31,7 @@ namespace {
         int frames = 100;
         int warmup = 5;
         int tileSize = 64;
+        Schedule schedule = Schedule::Dynamic;
         float orbitDegrees = 360.0f;
         float fov = 60.0f;
         Shading shading = Shading::Smooth;
@@ -50,6 +51,7 @@ namespace {
         std::printf(")\n"
             "  --threads N        worker threads, 0 = all hardware threads (default 0)\n"
             "  --tile-size N      tile edge in pixels (default 64)\n"
+            "  --schedule MODE    static | dynamic work distribution (default dynamic)\n"
             "\n"
             "Workload\n"
             "  --res WxH          resolution (default 1280x720)\n"
@@ -90,6 +92,12 @@ namespace {
             if (a == "--backend") o.backend = v;
             else if (a == "--threads") o.threads = parseInt(a, v);
             else if (a == "--tile-size") o.tileSize = parseInt(a, v);
+            else if (a == "--schedule") {
+                std::string m = v;
+                if (m == "static") o.schedule = Schedule::Static;
+                else if (m == "dynamic") o.schedule = Schedule::Dynamic;
+                else throw std::invalid_argument("--schedule expects static or dynamic");
+            }
             else if (a == "--res") {
                 if (std::sscanf(v, "%dx%d", &o.width, &o.height) != 2)
                     throw std::invalid_argument("--res expects WxH, e.g. 1920x1080");
@@ -178,10 +186,12 @@ int main(int argc, char** argv) {
         BackendConfig cfg;
         cfg.threads = o.threads;
         cfg.tileSize = o.tileSize;
+        cfg.schedule = o.schedule;
         auto backend = makeBackend(o.backend, cfg);
 
-        std::printf("backend=%s threads=%d res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s frames=%d (+%d warmup)\n",
-            backend->name().c_str(), backend->threads(), o.width, o.height, scene.description.c_str(),
+        const std::string schedule = backend->name() == "seq" ? "-" : scheduleName(o.schedule);
+        std::printf("backend=%s threads=%d schedule=%s res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s frames=%d (+%d warmup)\n",
+            backend->name().c_str(), backend->threads(), schedule.c_str(), o.width, o.height, scene.description.c_str(),
             numTris, scene.mesh.vertices.size(), o.tileSize, shadingName(o.shading), o.textures ? "on" : "off",
             o.frames, o.warmup);
 
@@ -227,11 +237,11 @@ int main(int argc, char** argv) {
             std::ofstream out(o.csv, std::ios::app);
             if (!out) throw std::runtime_error("could not open " + o.csv);
             if (!exists) {
-                out << "label,backend,threads,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,frames,warmup,"
+                out << "label,backend,threads,schedule,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,frames,warmup,"
                        "total_median_ms,total_mean_ms,total_min_ms,total_max_ms,total_stddev_ms,"
                        "clear_ms,transform_ms,setup_ms,bin_ms,raster_ms\n";
             }
-            out << csvEscape(o.label) << ',' << backend->name() << ',' << backend->threads() << ','
+            out << csvEscape(o.label) << ',' << backend->name() << ',' << backend->threads() << ',' << schedule << ','
                 << o.width << ',' << o.height << ',' << csvEscape(scene.description) << ',' << numTris << ','
                 << visibleMed << ',' << o.tileSize << ',' << shadingName(o.shading) << ','
                 << (o.textures ? "on" : "off") << ',' << o.frames << ',' << o.warmup << ','

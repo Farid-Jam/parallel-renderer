@@ -11,4 +11,7 @@
 
 namespace my_renderer {
     std::unique_ptr<Backend> makeSequentialBackend(const BackendConfig& config);
+#ifdef RENDERER_HAS_PTHREADS
+    std::unique_ptr<Backend> makePthreadsBackend(const BackendConfig& config);
+#endif
 }

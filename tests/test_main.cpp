@@ -326,6 +326,43 @@ TEST(images_are_identical_across_tile_sizes) {
     }
 }
 
+TEST(parallel_backends_match_sequential_exactly) {
+    SceneSpec spec;
+    spec.sphereTriangles = 60000;   // several chunks
+    spec.instances = 4;
+    Scene scene = buildScene(spec);
+    FrameParams p;
+    float dist = scene.radius * 2.2f;
+    p.nearPlane = 0.05f;
+    p.farPlane = dist + 2.0f * scene.radius;
+    p.setTransforms(identity(), lookAt(scene.center + Vec3{0.3f * dist, 0.4f * dist, dist}, scene.center, {0, 1, 0}),
+        project(60.0f, p.farPlane, p.nearPlane, 320.0f / 200.0f));
+    Framebuffer ref = render(scene.mesh, p, 320, 200, 32);
+
+    for (const std::string& name : availableBackends()) {
+        if (name == "seq") continue;
+        for (Schedule sched : {Schedule::Static, Schedule::Dynamic}) {
+            for (int threads : {1, 3, 8}) {
+                BackendConfig cfg;
+                cfg.threads = threads;
+                cfg.tileSize = 32;
+                cfg.schedule = sched;
+                auto backend = makeBackend(name, cfg);
+                Framebuffer fb(320, 200);
+                for (int frame = 0; frame < 3; ++frame) {   // reuse across frames
+                    FrameStats stats;
+                    backend->render(scene.mesh, p, fb, stats);
+                    if (fb.color != ref.color || fb.depth != ref.depth) {
+                        std::fprintf(stderr, "  %s %s threads=%d frame %d differs\n",
+                            name.c_str(), scheduleName(sched), threads, frame);
+                        ++g_failures;
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(sphere_has_requested_triangle_count) {
     MeshData m = makeUVSphere(10000);
     CHECK(m.indices.size() / 3 == 10000);

@@ -12,7 +12,9 @@ namespace my_renderer {
             static const std::vector<std::pair<std::string, Factory>> backends = {
                 {"seq", makeSequentialBackend},
                 // {"omp", makeOpenMPBackend},       // TODO: OpenMP backend
-                // {"pthreads", makePthreadsBackend}, // TODO: POSIX threads backend
+#ifdef RENDERER_HAS_PTHREADS
+                {"pthreads", makePthreadsBackend},
+#endif
                 // {"cuda", makeCudaBackend},         // TODO: CUDA backend
             };
             return backends;

@@ -40,6 +40,15 @@ add_library(renderer_core STATIC
     src/backends/sequential.cpp
 )
 target_include_directories(renderer_core PUBLIC include)
+
+# POSIX threads backend
+set(THREADS_PREFER_PTHREAD_FLAG ON)
+find_package(Threads REQUIRED)
+if(CMAKE_USE_PTHREADS_INIT)
+    target_sources(renderer_core PRIVATE src/backends/pthreads.cpp)
+    target_compile_definitions(renderer_core PUBLIC RENDERER_HAS_PTHREADS)
+    target_link_libraries(renderer_core PUBLIC Threads::Threads)
+endif()
 target_include_directories(renderer_core SYSTEM PRIVATE third_party/stb)
 target_compile_definitions(renderer_core PUBLIC RENDERER_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
 
