@@ -22,3 +22,6 @@ compile_commands.json
 *.swp
 *.swo
 .DS_Store
+# Benchmark output
+results/
+*.ppm

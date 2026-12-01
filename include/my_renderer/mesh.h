@@ -4,6 +4,7 @@
 #include "my_renderer/geometry.h"
 #include <vector>
 #include <string>
+#include <cstdint>
 #include <memory>
 
 namespace my_renderer {

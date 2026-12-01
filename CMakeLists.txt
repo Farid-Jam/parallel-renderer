@@ -1,12 +1,21 @@
-cmake_minimum_required(VERSION 3.14)
-project(RasterizerProject VERSION 1.0 LANGUAGES CXX)
+cmake_minimum_required(VERSION 3.18)
+project(ParallelRenderer VERSION 2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+option(BUILD_INTERACTIVE "Build the SDL2 interactive viewer (rasterizer)" ON)
+
+# -ffast-math and LTO are intentionally not used: they let the compiler reorder
+# floating-point math differently per call site, which would break bit-exact
+# image comparisons between backends.
 if(NOT MSVC)
-    add_compile_options(-O3 -ffast-math -march=native -flto)
-    add_link_options(-flto)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=native>)
 endif()
 
 include(FetchContent)
@@ -17,32 +26,39 @@ FetchContent_Declare(
   SOURCE_DIR "${CMAKE_SOURCE_DIR}/assets/models/erato"
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE
 )
+FetchContent_MakeAvailable(erato_model)
 
-FetchContent_Declare(
-  SDL2
-  GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
-  GIT_TAG        release-2.28.5 
-  FIND_PACKAGE_ARGS 
-)
-
-FetchContent_MakeAvailable(erato_model SDL2)
-
-if(NOT EXISTS "${CMAKE_BINARY_DIR}/assets")
-    file(CREATE_LINK 
-        "${CMAKE_SOURCE_DIR}/assets" 
-        "${CMAKE_BINARY_DIR}/assets" 
-        SYMBOLIC
-    )
-endif()
-
-add_executable(rasterizer 
-    src/main.cpp 
-    src/renderer.cpp 
-    src/rasterizer.cpp 
-    src/mesh.cpp 
+# ---- Core library: pipeline, scenes, backends (no SDL) ----
+add_library(renderer_core STATIC
+    src/pipeline.cpp
+    src/scene.cpp
+    src/image.cpp
+    src/mesh.cpp
     src/camera.cpp
+    src/backends/factory.cpp
+    src/backends/sequential.cpp
 )
+target_include_directories(renderer_core PUBLIC include)
+target_compile_definitions(renderer_core PUBLIC RENDERER_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
 
-target_include_directories(rasterizer PRIVATE include)
-target_link_libraries(rasterizer PRIVATE SDL2::SDL2)
-target_compile_definitions(rasterizer PRIVATE NDEBUG)
+# ---- Headless benchmark ----
+add_executable(bench src/bench_main.cpp)
+target_link_libraries(bench PRIVATE renderer_core)
+
+# ---- Image comparison tool ----
+add_executable(imgdiff tools/imgdiff.cpp)
+target_link_libraries(imgdiff PRIVATE renderer_core)
+
+# ---- Interactive viewer ----
+if(BUILD_INTERACTIVE)
+    FetchContent_Declare(
+      SDL2
+      GIT_REPOSITORY https://github.com/libsdl-org/SDL.git
+      GIT_TAG        release-2.28.5
+      FIND_PACKAGE_ARGS
+    )
+    FetchContent_MakeAvailable(SDL2)
+
+    add_executable(rasterizer src/main.cpp src/renderer.cpp)
+    target_link_libraries(rasterizer PRIVATE renderer_core SDL2::SDL2)
+endif()
