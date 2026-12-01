@@ -23,10 +23,13 @@ jobs:
       run: cmake -B ${{github.workspace}}/build -DCMAKE_BUILD_TYPE=Release
 
     - name: Build
-      run: cmake --build ${{github.workspace}}/build --config Release
+      run: cmake --build ${{github.workspace}}/build --config Release -j
 
-    - name: Test Execution (Headless)
+    - name: Smoke test (headless benchmark)
+      working-directory: ${{github.workspace}}/build
       run: |
-        export SDL_VIDEODRIVER=dummy
-        cd build
-        ./rasterizer --version || echo "App built successfully"
+        ./rasterizer --version
+        ./bench --sphere 20000 --res 320x240 --frames 3 --warmup 1 --dump a.ppm --csv smoke.csv
+        ./bench --sphere 20000 --res 320x240 --frames 3 --warmup 1 --dump b.ppm
+        ./imgdiff a.ppm b.ppm
+        cat smoke.csv

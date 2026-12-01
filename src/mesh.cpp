@@ -6,6 +6,8 @@
 #include <map>
 #include <vector>
 #include <tuple>
+#include <cctype>
+#include <cstdlib>
 
 std::shared_ptr<my_renderer::MeshData> my_renderer::MeshData::fromOBJ(const std::string& path) {
     auto meshData = std::make_shared<my_renderer::MeshData>();

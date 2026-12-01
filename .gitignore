@@ -22,3 +22,9 @@ compile_commands.json
 *.swp
 *.swo
 .DS_Store
+# Benchmark output
+results/
+*.ppm
+
+# Downloaded at configure time by CMake FetchContent
+assets/models/erato/
