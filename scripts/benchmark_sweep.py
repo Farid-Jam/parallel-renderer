@@ -6,7 +6,7 @@ Each experiment varies one workload dimension. Every configuration is run
 ...) so slow drift on the machine (thermal throttling, other tenants) spreads
 evenly instead of biasing one configuration.
 
-    python3 scripts/benchmark_sweep.py                      # full sweep (~30-40 min on Colab)
+    python3 scripts/benchmark_sweep.py                      # full sweep (~40 min on Colab)
     python3 scripts/benchmark_sweep.py --quick              # smoke test: 1 rep, 3 frames
     python3 scripts/benchmark_sweep.py --only resolution    # one experiment
 
@@ -26,8 +26,6 @@ import subprocess
 import sys
 import time
 
-ERATO = None  # bench's default model
-RESOLUTIONS = ["640x480", "1280x720", "1920x1080", "3840x2160"]
 SPHERES = [10_000, 100_000, 1_000_000, 4_000_000]
 ALL_BACKENDS = ["seq", "omp", "pthreads", "cuda-raster", "cuda"]
 SCHEDULED = {"omp", "pthreads"}
@@ -46,42 +44,83 @@ def default_threads():
     return os.cpu_count() or 1
 
 
-def build_configs(backends, threads):
-    """Returns (experiment, bench arguments) pairs."""
+def scene_args(assets):
+    """bench arguments per scene; None if the scene's files are missing."""
+    interior = os.path.join(assets, "Amazon", "Interior", "interior.obj")
+    exterior = os.path.join(assets, "Amazon", "Exterior", "exterior.obj")
+    return {
+        # Erato statue (downloaded by CMake), orbit camera.
+        "erato": [],
+        # Bistro interior: just inside the front door, panning 90 degrees across the dining room.
+        "bistro-interior": ["--model", interior, "--inside", "--start", "-30,225,-70", "--yaw", "-22",
+                            "--pitch", "-12", "--orbit", "90"] if os.path.exists(interior) else None,
+        # Bistro exterior: street level, panning 90 degrees across the square.
+        "bistro-exterior": ["--model", exterior, "--inside", "--start", "1450,170,900", "--yaw", "60",
+                            "--pitch", "-5", "--orbit", "90"] if os.path.exists(exterior) else None,
+    }
+
+
+def build_configs(backends, threads, assets):
+    """Returns (experiment, bench arguments) pairs, and the experiments skipped for missing files."""
     configs = []
+    skipped = []
+    scenes = scene_args(assets)
+    interior = scenes["bistro-interior"]
+
+    def cpu_args(b):
+        return ["--threads", str(threads), "--schedule", "dynamic"] if b in SCHEDULED else []
 
     def per_backend(experiment, args):
         for b in backends:
-            extra = ["--threads", str(threads), "--schedule", "dynamic"] if b in SCHEDULED else []
-            configs.append((experiment, ["--backend", b] + extra + args))
+            configs.append((experiment, ["--backend", b] + cpu_args(b) + args))
 
-    # 1. Resolution: Erato, smooth shading + textures
-    for res in RESOLUTIONS:
-        per_backend("resolution", ["--res", res])
+    # 1. Scenes: light object vs realistic interior vs heavy exterior, 1080p
+    for name, args in scenes.items():
+        if args is None:
+            skipped.append(f"scenes/{name}")
+            continue
+        per_backend("scenes", args + ["--res", "1920x1080"])
 
-    # 2. Scene complexity: generated sphere, 1080p, smooth, no textures
+    # 2. Image quality: MSAA and mipmapping on the Bistro interior, 1080p
+    if interior:
+        for msaa in [1, 4]:
+            for mip in ["on", "off"]:
+                per_backend("quality", interior + ["--res", "1920x1080", "--msaa", str(msaa), "--mipmaps", mip])
+    else:
+        skipped.append("quality")
+
+    # 3. Resolution: Bistro interior
+    if interior:
+        for res in ["1280x720", "1920x1080", "3840x2160"]:
+            per_backend("resolution", interior + ["--res", res])
+    else:
+        skipped.append("resolution")
+
+    # 4. Geometric complexity: generated sphere, 1080p, smooth, no textures
     for tris in SPHERES:
         per_backend("complexity", ["--res", "1920x1080", "--sphere", str(tris), "--textures", "off"])
 
-    # 3. Per-pixel work: Erato at 1080p with increasingly expensive shading
-    for shading, textures in [("flat", "off"), ("smooth", "off"), ("smooth", "on")]:
-        per_backend("shading", ["--res", "1920x1080", "--shading", shading, "--textures", textures])
+    # 5. Thread scaling and scheduling (CPU backends), Bistro interior 1080p
+    if interior:
+        counts = sorted({1, 2, 4, threads})
+        for b in [b for b in backends if b in SCHEDULED]:
+            for schedule in ["static", "dynamic"]:
+                for t in counts:
+                    configs.append(("threads", ["--backend", b, "--threads", str(t), "--schedule", schedule]
+                                    + interior + ["--res", "1920x1080"]))
+    else:
+        skipped.append("threads")
 
-    # 4. Thread scaling and scheduling (CPU backends), Erato 1080p
-    counts = sorted({1, 2, 4, threads})
-    for b in [b for b in backends if b in SCHEDULED]:
-        for schedule in ["static", "dynamic"]:
-            for t in counts:
-                configs.append(("threads", ["--backend", b, "--threads", str(t), "--schedule", schedule,
-                                            "--res", "1920x1080"]))
+    # 6. Tile size, Bistro interior 1080p
+    if interior:
+        for tile in [16, 32, 64]:
+            for b in [b for b in ["pthreads", "cuda"] if b in backends]:
+                configs.append(("tile", ["--backend", b] + cpu_args(b) + interior
+                                + ["--res", "1920x1080", "--tile-size", str(tile)]))
+    else:
+        skipped.append("tile")
 
-    # 5. Tile size, Erato 1080p
-    for tile in [16, 32, 64]:
-        for b in [b for b in ["pthreads", "cuda"] if b in backends]:
-            extra = ["--threads", str(threads), "--schedule", "dynamic"] if b in SCHEDULED else []
-            configs.append(("tile", ["--backend", b] + extra + ["--res", "1920x1080", "--tile-size", str(tile)]))
-
-    return configs
+    return configs, skipped
 
 
 def system_info(bench_dir):
@@ -130,17 +169,17 @@ def summarize(rows):
     best = {}
     for r in rows:
         key = (r["experiment"], r["backend"], r["threads"], r["schedule"], r["width"] + "x" + r["height"],
-               r["scene"], r["triangles"], r["shading"], r["textures"], r["tile_size"])
+               r["scene"], r["triangles"], r["msaa"] + "x/mip-" + r["mipmaps"], r["textures"], r["tile_size"])
         t = float(r["total_median_ms"])
         best[key] = min(best.get(key, t), t)
     current = None
-    for key in sorted(best, key=lambda k: (k[0], k[4], k[6], k[7], k[8], k[9], k[1], int(k[2]), k[3])):
+    for key in sorted(best, key=lambda k: (k[0], k[5], int(k[6]), k[4], k[7], k[8], int(k[9]), k[1], int(k[2]), k[3])):
         if key[0] != current:
             current = key[0]
             print(f"\n== {current}")
-        exp, backend, threads, sched, res, scene, tris, shading, tex, tile = key
-        print(f"  {backend:12} thr={threads:>2} {sched:7} {res:>9} {scene:14} {shading:6} tex={tex:3} "
-              f"tile={tile:>2}  {best[key]:9.2f} ms")
+        exp, backend, threads, sched, res, scene, tris, quality, tex, tile = key
+        print(f"  {backend:12} thr={threads:>2} {sched:7} {res:>9} {scene:16} {int(tris):>9,} tris "
+              f"msaa{quality:10} tex={tex:3} tile={tile:>2}  {best[key]:9.2f} ms")
 
 
 def main():
@@ -151,7 +190,9 @@ def main():
     ap.add_argument("--warmup", type=int, default=3)
     ap.add_argument("--threads", type=int, default=default_threads(),
                     help="threads for omp/pthreads outside the thread-scaling experiment (default: all cores)")
-    ap.add_argument("--only", help="run only this experiment (resolution, complexity, shading, threads, tile)")
+    ap.add_argument("--only", help="run only this experiment (scenes, quality, resolution, complexity, threads, tile)")
+    ap.add_argument("--assets", default="assets/models",
+                    help="folder containing Amazon/Interior and Amazon/Exterior (default: assets/models)")
     ap.add_argument("--quick", action="store_true", help="smoke test: 1 rep, 3 frames, 1 warm-up")
     a = ap.parse_args()
     if a.quick:
@@ -166,7 +207,9 @@ def main():
     out_json = f"results/sweep-{stamp}-system.json"
 
     backends = available_backends(bench)
-    configs = build_configs(backends, a.threads)
+    configs, skipped = build_configs(backends, a.threads, a.assets)
+    for name in skipped:
+        print(f"skipping {name}: Bistro files not found under {a.assets}/Amazon")
     if a.only:
         configs = [c for c in configs if c[0] == a.only]
     info = system_info(a.build)

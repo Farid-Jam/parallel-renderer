@@ -114,7 +114,9 @@ visible triangles (median): 193192 of 412498
 | `--sphere N` | – | generated UV sphere with ~N triangles (tunable scene complexity) |
 | `--instances N` | 1 | copies of the mesh on a grid |
 | `--frames N` / `--warmup N` | 100 / 5 | measured / unmeasured frames |
-| `--orbit DEG` | 360 | camera orbit covered by the measured frames |
+| `--orbit DEG` | 360 | degrees the camera turns over the measured frames (orbit, or yaw with `--inside`) |
+| `--inside` | off | walk-through camera, placed as the viewer's `--inside`; it turns in place instead of orbiting |
+| `--start X,Y,Z` / `--yaw` / `--pitch` | centre / −90 / 0 | `--inside` starting camera, in the model file's units (the viewer's **P** key prints these) |
 | `--shading MODE` | `smooth` | `flat` (per-triangle) or `smooth` (per-pixel) lighting |
 | `--textures on\|off` | `on` | use material textures |
 | `--mipmaps on\|off` | `on` | trilinear mipmapping |
@@ -124,6 +126,26 @@ visible triangles (median): 193192 of 412498
 | `--label TEXT` | – | free-form tag stored in the CSV |
 | `--benchmark` | off | run the full benchmark suite across workloads and available backends; requires `--csv FILE` |
 | `--quiet` | off | suppress per-trial console output |
+
+### Benchmark sweep (for the report)
+
+[`scripts/benchmark_sweep.py`](scripts/benchmark_sweep.py) runs every experiment across all backends in the build, with interleaved repetitions, and writes `results/sweep-<time>.csv` plus a `-system.json` (CPU, cores, GPU, commit):
+
+| Experiment | Varies | Scene |
+|---|---|---|
+| `scenes` | Erato (orbit), Bistro interior, Bistro exterior | 1080p |
+| `quality` | MSAA 1/4 × mipmaps on/off | Bistro interior, 1080p |
+| `resolution` | 720p, 1080p, 4K | Bistro interior |
+| `complexity` | sphere with 10k – 4M triangles | 1080p |
+| `threads` | 1, 2, 4, all cores × static/dynamic (`omp`, `pthreads`) | Bistro interior, 1080p |
+| `tile` | 16, 32, 64 (`pthreads`, `cuda`) | Bistro interior, 1080p |
+
+The Bistro scenes are viewed from inside (front door / street level) and the camera pans 90° over the measured frames. Experiments needing the Bistro are skipped if its files aren't under `--assets` (default `assets/models`, expecting `Amazon/Interior` and `Amazon/Exterior`).
+
+```bash
+python3 scripts/benchmark_sweep.py --quick    # smoke test: 1 repetition, 3 frames (~2 min)
+python3 scripts/benchmark_sweep.py            # full sweep: 3 repetitions, 20 frames
+```
 
 ### Correctness check
 
