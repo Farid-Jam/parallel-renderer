@@ -12,7 +12,7 @@ namespace my_renderer {
             return m;
         }
 
-        MaterialView materialView(const Material& m) { return MaterialView{m.diffuse, m.texture}; }
+        MaterialView materialView(const Material& m) { return m.view(); }
 
         struct VectorEmit {
             std::vector<ScreenTri>* out;
@@ -55,7 +55,8 @@ namespace my_renderer {
                         float l1 = static_cast<float>(e1 - bias1) * invArea;
                         float l2 = static_cast<float>(e2 - bias2) * invArea;
                         float z = l0 * z0 + l1 * z1 + l2 * z2;
-                        if (z > depth[index]) {
+                        // Cut-out pixels (alpha mask) write neither colour nor depth.
+                        if (z > depth[index] && (!PerPixel || alphaTest(t, l0, l1, l2, z, textures))) {
                             depth[index] = z;
                             if constexpr (PerPixel) {
                                 color[index] = shadePixel(t, l0, l1, l2, z, textures, ctx.lightDir);
@@ -93,11 +94,32 @@ namespace my_renderer {
         return t;
     }
 
+    void clearTile(Framebuffer& fb, const Tile& tile, const FrameParams& params) {
+        if (!params.sky.enabled) {
+            fb.clearRect(tile, params.background);
+            return;
+        }
+        for (int y = tile.y0; y < tile.y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * fb.width;
+            for (int x = tile.x0; x < tile.x1; ++x) {
+                fb.color[row + x] = backgroundAt(params.sky, params.background, x, y, fb.width, fb.height);
+                fb.depth[row + x] = 0.0f;
+            }
+        }
+    }
+
     ShadingContext makeShadingContext(const MeshData& mesh, const FrameParams& params) {
         ShadingContext ctx;
         ctx.textures.reserve(mesh.textures.size());
-        for (const auto& tex : mesh.textures) ctx.textures.push_back(tex.view());
+        for (const auto& tex : mesh.textures) {
+            TextureView view = tex.view();
+            if (!params.mipmaps) view.levelCount = 1;
+            ctx.textures.push_back(view);
+        }
         ctx.lightDir = normalize(params.lightDir);
+        ctx.msaa = params.msaa == kMsaaSamples ? kMsaaSamples : 1;
+        ctx.background = params.background;
+        ctx.sky = params.sky;
         return ctx;
     }
 
@@ -164,11 +186,74 @@ namespace my_renderer {
         else rasterize<false>(t, minX, maxX, minY, maxY, ctx, fb);
     }
 
+    namespace {
+        // 4x MSAA: rasterize one triangle into a tile's sample buffers (4 per pixel, in
+        // row-major pixel order within the tile).
+        void rasterizeTriangleMsaa(const ScreenTri& t, const Tile& tile, const ShadingContext& ctx,
+            float* depth, uint32_t* colour) {
+            const int minX = std::max(t.minX, tile.x0), maxX = std::min(t.maxX, tile.x1 - 1);
+            const int minY = std::max(t.minY, tile.y0), maxY = std::min(t.maxY, tile.y1 - 1);
+            if (minX > maxX || minY > maxY) return;
+            const EdgeSetup es = edgeSetup(t);
+            const int64_t X0 = t.X[0], Y0 = t.Y[0], X1 = t.X[1], Y1 = t.Y[1], X2 = t.X[2], Y2 = t.Y[2];
+            // Exact per-pixel increments of the (unbiased) edge values at pixel centres.
+            const int64_t stepX[3] = {es.ddx[0] * kSub, es.ddx[1] * kSub, es.ddx[2] * kSub};
+            const int64_t stepY[3] = {es.ddy[0] * kSub, es.ddy[1] * kSub, es.ddy[2] * kSub};
+            const int64_t px = minX * kSub + kHalf, py = minY * kSub + kHalf;
+            int64_t row0 = edgeFunction(X1, Y1, X2, Y2, px, py);
+            int64_t row1 = edgeFunction(X2, Y2, X0, Y0, px, py);
+            int64_t row2 = edgeFunction(X0, Y0, X1, Y1, px, py);
+            const int tileW = tile.x1 - tile.x0;
+            const TextureView* textures = ctx.textures.data();
+            for (int y = minY; y <= maxY; ++y) {
+                int64_t e0 = row0, e1 = row1, e2 = row2;
+                size_t base = (static_cast<size_t>(y - tile.y0) * tileW + (minX - tile.x0)) * kMsaaSamples;
+                for (int x = minX; x <= maxX; ++x) {
+                    msaaPixel(t, es, e0, e1, e2, textures, ctx.lightDir, depth + base, colour + base);
+                    e0 += stepX[0]; e1 += stepX[1]; e2 += stepX[2];
+                    base += kMsaaSamples;
+                }
+                row0 += stepY[0]; row1 += stepY[1]; row2 += stepY[2];
+            }
+        }
+    }
+
     void rasterizeTile(const std::vector<TriangleChunk>& chunks, int tileIndex, const Tile& tile,
         const ShadingContext& ctx, Framebuffer& fb) {
+        if (ctx.msaa != kMsaaSamples) {
+            for (const auto& chunk : chunks)
+                for (uint32_t i : chunk.bins[tileIndex])
+                    rasterizeTriangle(chunk.tris[i], tile, ctx, fb);
+            return;
+        }
+
+        // Samples live in a per-thread scratch buffer for one tile, so memory stays small
+        // and the resolve below reads them while they are still in cache.
+        thread_local std::vector<float> sampleDepth;
+        thread_local std::vector<uint32_t> sampleColour;
+        const int tileW = tile.x1 - tile.x0, tileH = tile.y1 - tile.y0;
+        const size_t count = static_cast<size_t>(tileW) * tileH * kMsaaSamples;
+        sampleDepth.assign(count, 0.0f);
+        sampleColour.resize(count);
+        for (int y = 0; y < tileH; ++y)
+            for (int x = 0; x < tileW; ++x) {
+                const uint32_t bg = backgroundAt(ctx.sky, ctx.background, tile.x0 + x, tile.y0 + y, fb.width, fb.height);
+                uint32_t* samples = &sampleColour[(static_cast<size_t>(y) * tileW + x) * kMsaaSamples];
+                for (int s = 0; s < kMsaaSamples; ++s) samples[s] = bg;
+            }
+
         for (const auto& chunk : chunks)
             for (uint32_t i : chunk.bins[tileIndex])
-                rasterizeTriangle(chunk.tris[i], tile, ctx, fb);
+                rasterizeTriangleMsaa(chunk.tris[i], tile, ctx, sampleDepth.data(), sampleColour.data());
+
+        for (int y = 0; y < tileH; ++y) {
+            for (int x = 0; x < tileW; ++x) {
+                const size_t s = (static_cast<size_t>(y) * tileW + x) * kMsaaSamples;
+                const size_t p = static_cast<size_t>(tile.y0 + y) * fb.width + (tile.x0 + x);
+                fb.color[p] = resolveColour(&sampleColour[s]);
+                fb.depth[p] = resolveDepth(&sampleDepth[s]);
+            }
+        }
     }
 
     PixelSample samplePixel(const ScreenTri& t, int px, int py) {

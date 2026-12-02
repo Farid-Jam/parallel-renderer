@@ -114,6 +114,8 @@ namespace my_renderer {
                 base.triangleMaterials.begin(), base.triangleMaterials.end());
         }
         boundingSphere(scene.mesh, scene.center, scene.radius);
+        scene.modelCenter = baseCenter;
+        scene.modelScale = scale;
 
         scene.description = what + (n > 1 ? "x" + std::to_string(n) : "");
         return scene;

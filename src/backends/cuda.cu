@@ -100,7 +100,8 @@ namespace my_renderer {
         };
 
         __device__ MaterialView triangleMaterial(size_t t, const uint32_t* triMaterials, const MaterialView* materials) {
-            if (!triMaterials) return MaterialView{Vec3{1.0f, 1.0f, 1.0f}, -1};   // same as the CPU's default
+            if (!triMaterials)   // same as the CPU's default Material
+                return MaterialView{Vec3{1.0f, 1.0f, 1.0f}, -1, Vec3{0.0f, 0.0f, 0.0f}, -1, -1};
             return materials[triMaterials[t]];
         }
 
@@ -165,9 +166,13 @@ namespace my_renderer {
             }
         }
 
+        // Samples = 1: one depth/colour per pixel. Samples = 4: 4x MSAA via the shared
+        // msaaPixel(), resolved here before writing, so only the final image leaves the GPU.
+        template <int Samples>
         __global__ void rasterKernel(const ScreenTri* __restrict__ tris, const uint32_t* __restrict__ tileOffsets,
             const uint32_t* __restrict__ tileTris, int tilesX, int tileSize, int width, int height,
-            const TextureView* textures, Vec3 lightDir, uint32_t* color, float* depthOut) {
+            const TextureView* textures, Vec3 lightDir, uint32_t background, SkyGradient sky,
+            uint32_t* color, float* depthOut) {
             __shared__ ScreenTri batch[kBatch];
 
             const int tile = blockIdx.x;
@@ -178,10 +183,20 @@ namespace my_renderer {
             const int tid = threadIdx.y * kBlockSide + threadIdx.x;
             const int perSide = (tileSize + kBlockSide - 1) / kBlockSide;
 
-            float depth[kMaxPixelsPerSide * kMaxPixelsPerSide];
-            uint32_t colour[kMaxPixelsPerSide * kMaxPixelsPerSide];
-            #pragma unroll
-            for (int p = 0; p < kMaxPixelsPerSide * kMaxPixelsPerSide; ++p) { depth[p] = 0.0f; colour[p] = 0u; }
+            float depth[kMaxPixelsPerSide * kMaxPixelsPerSide * Samples];
+            uint32_t colour[kMaxPixelsPerSide * kMaxPixelsPerSide * Samples];
+            for (int j = 0; j < kMaxPixelsPerSide; ++j) {
+                for (int i = 0; i < kMaxPixelsPerSide; ++i) {
+                    const int px = tileX0 + threadIdx.x + i * kBlockSide;
+                    const int py = tileY0 + threadIdx.y + j * kBlockSide;
+                    const uint32_t bg = (px < width && py < height) ? backgroundAt(sky, background, px, py, width, height)
+                                                                    : background;
+                    for (int s = 0; s < Samples; ++s) {
+                        depth[(j * kMaxPixelsPerSide + i) * Samples + s] = 0.0f;
+                        colour[(j * kMaxPixelsPerSide + i) * Samples + s] = bg;
+                    }
+                }
+            }
 
             const uint32_t begin = tileOffsets[tile];
             const uint32_t end = tileOffsets[tile + 1];
@@ -197,6 +212,8 @@ namespace my_renderer {
                     const int64_t bias0 = fillBias(X1, Y1, X2, Y2);
                     const int64_t bias1 = fillBias(X2, Y2, X0, Y0);
                     const int64_t bias2 = fillBias(X0, Y0, X1, Y1);
+                    EdgeSetup es;
+                    if (Samples > 1) es = edgeSetup(t);
 
                     for (int j = 0; j < perSide; ++j) {
                         const int py = tileY0 + threadIdx.y + j * kBlockSide;
@@ -209,6 +226,11 @@ namespace my_renderer {
                             const int64_t e0 = edgeFunction(X1, Y1, X2, Y2, cx, cy);
                             const int64_t e1 = edgeFunction(X2, Y2, X0, Y0, cx, cy);
                             const int64_t e2 = edgeFunction(X0, Y0, X1, Y1, cx, cy);
+                            if (Samples > 1) {
+                                const int p = (j * kMaxPixelsPerSide + i) * Samples;
+                                msaaPixel(t, es, e0, e1, e2, textures, lightDir, depth + p, colour + p);
+                                continue;
+                            }
                             if (((e0 + bias0) | (e1 + bias1) | (e2 + bias2)) < 0) continue;
 
                             // Same expressions as the CPU rasterizer.
@@ -217,7 +239,8 @@ namespace my_renderer {
                             const float l2 = static_cast<float>(e2) * t.invArea;
                             const float z = l0 * t.z[0] + l1 * t.z[1] + l2 * t.z[2];
                             const int p = j * kMaxPixelsPerSide + i;
-                            if (z > depth[p]) {
+                            // Cut-out pixels (alpha mask) write neither colour nor depth.
+                            if (z > depth[p] && alphaTest(t, l0, l1, l2, z, textures)) {
                                 depth[p] = z;
                                 colour[p] = shadePixel(t, l0, l1, l2, z, textures, lightDir);
                             }
@@ -234,8 +257,14 @@ namespace my_renderer {
                     const int px = tileX0 + threadIdx.x + i * kBlockSide;
                     if (px >= tileX1) continue;
                     const size_t index = static_cast<size_t>(py) * width + px;
-                    color[index] = colour[j * kMaxPixelsPerSide + i];
-                    depthOut[index] = depth[j * kMaxPixelsPerSide + i];
+                    const int p = (j * kMaxPixelsPerSide + i) * Samples;
+                    if (Samples > 1) {
+                        color[index] = resolveColour(colour + p);
+                        depthOut[index] = resolveDepth(depth + p);
+                    } else {
+                        color[index] = colour[p];
+                        depthOut[index] = depth[p];
+                    }
                 }
             }
         }
@@ -313,7 +342,8 @@ namespace my_renderer {
                 const uint32_t* textureKey = nullptr;
                 size_t textureCount = 0;
                 std::vector<uint32_t*> dTexels;
-                DeviceBuffer<TextureView> dTextureViews;
+                DeviceBuffer<TextureView> dTextureViews;        // with mipmap levels
+                DeviceBuffer<TextureView> dTextureViewsNoMips;  // same textures, level 0 only (--mipmaps off)
 
                 void record(Event e) { cudaCheck(cudaEventRecord(events[e]), "cudaEventRecord"); }
 
@@ -352,9 +382,15 @@ namespace my_renderer {
                     dColor.reserve(numPixels);
                     dDepth.reserve(numPixels);
                     dim3 block(kBlockSide, kBlockSide);
-                    rasterKernel<<<grid.count(), block>>>(tris, offsets, list, grid.tilesX, grid.tileSize,
-                        fb.width, fb.height, dTextureViews.data(), normalize(params.lightDir),
-                        dColor.data(), dDepth.data());
+                    const TextureView* views = params.mipmaps ? dTextureViews.data() : dTextureViewsNoMips.data();
+                    if (params.msaa == kMsaaSamples)
+                        rasterKernel<kMsaaSamples><<<grid.count(), block>>>(tris, offsets, list, grid.tilesX,
+                            grid.tileSize, fb.width, fb.height, views, normalize(params.lightDir),
+                            params.background, params.sky, dColor.data(), dDepth.data());
+                    else
+                        rasterKernel<1><<<grid.count(), block>>>(tris, offsets, list, grid.tilesX, grid.tileSize,
+                            fb.width, fb.height, views, normalize(params.lightDir),
+                            params.background, params.sky, dColor.data(), dDepth.data());
                     cudaCheck(cudaGetLastError(), "rasterKernel launch");
                 }
 
@@ -369,7 +405,7 @@ namespace my_renderer {
                     hasMaterials = !mesh.triangleMaterials.empty() && !mesh.materials.empty();
                     if (hasMaterials) {
                         std::vector<MaterialView> views;
-                        for (const auto& m : mesh.materials) views.push_back(MaterialView{m.diffuse, m.texture});
+                        for (const auto& m : mesh.materials) views.push_back(m.view());
                         dMaterials.upload(views.data(), views.size());
                         dTriMaterials.upload(mesh.triangleMaterials.data(), mesh.triangleMaterials.size());
                     }
@@ -574,12 +610,19 @@ namespace my_renderer {
                         dTexels.push_back(d);
                         cudaCheck(cudaMemcpy(d, tex.texels.data(), tex.texels.size() * sizeof(uint32_t),
                             cudaMemcpyHostToDevice), "upload texture");
-                        views.push_back(TextureView{tex.width, tex.height, d});
+                        TextureView view = tex.view();
+                        view.texels = d;   // same image, device copy
+                        views.push_back(view);
                     }
                     dTextureViews.reserve(views.size());
-                    if (!views.empty())
+                    dTextureViewsNoMips.reserve(views.size());
+                    if (!views.empty()) {
                         cudaCheck(cudaMemcpy(dTextureViews.data(), views.data(), views.size() * sizeof(TextureView),
                             cudaMemcpyHostToDevice), "upload texture views");
+                        for (auto& v : views) v.levelCount = 1;
+                        cudaCheck(cudaMemcpy(dTextureViewsNoMips.data(), views.data(), views.size() * sizeof(TextureView),
+                            cudaMemcpyHostToDevice), "upload texture views");
+                    }
                     textureMesh = &mesh;
                     textureKey = key;
                     textureCount = mesh.textures.size();

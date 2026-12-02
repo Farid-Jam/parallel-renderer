@@ -46,7 +46,9 @@ flowchart LR
 * **Top-left fill rule**: pixels on a shared edge are drawn by exactly one triangle, with no gaps or double-drawing.
 * **Lighting in world space**: one directional light, Lambert diffuse plus ambient. `flat` uses face normals, `smooth` interpolates vertex normals per pixel.
 * **Perspective-correct interpolation** of normals and texture coordinates.
-* **Materials and textures**: `.mtl` diffuse colour (`Kd`) and texture (`map_Kd`), bilinear filtering, repeat wrapping. Images are decoded with the vendored [stb_image](third_party/stb).
+* **Materials and textures**: `.mtl` diffuse colour (`Kd`) and texture (`map_Kd`), emission (`Ke`, `map_Ke`) and cut-out masks (`map_d`; such materials are drawn double-sided). Paths written on Windows (backslashes, spaces, different capitalisation) are handled. Images are decoded with the vendored [stb_image](third_party/stb).
+* **Mipmapping**: each texture gets a box-filtered mip chain; each pixel picks its level from the screen-space UV derivatives and blends two levels (trilinear). Removes texture shimmer and is usually faster (better cache use). `--mipmaps off` for full-resolution bilinear.
+* **Anti-aliasing**: `--msaa 4` gives 4× rotated-grid MSAA. Coverage, depth and cut-out tests are per sample; colour is computed once per pixel. Samples live in a per-tile buffer (CPU) or registers (GPU) and are averaged as each tile finishes.
 * **Normals**: computed from the geometry when the OBJ has none, or when the file's normals don't match the surface (as with the Erato scan).
 
 ## **Building**
@@ -115,6 +117,8 @@ visible triangles (median): 193192 of 412498
 | `--orbit DEG` | 360 | camera orbit covered by the measured frames |
 | `--shading MODE` | `smooth` | `flat` (per-triangle) or `smooth` (per-pixel) lighting |
 | `--textures on\|off` | `on` | use material textures |
+| `--mipmaps on\|off` | `on` | trilinear mipmapping |
+| `--msaa N` | 1 | anti-aliasing samples per pixel (1 or 4) |
 | `--csv FILE` | – | append a summary row (median / mean / min / max / stddev and per-stage medians, including `transfer_ms` for GPU copies). In `--benchmark` mode, overwrites the file with suite results |
 | `--dump FILE.ppm` | – | write the last frame as an image in a single-run mode only |
 | `--label TEXT` | – | free-form tag stored in the CSV |
@@ -162,7 +166,17 @@ Covers the fill rule (shared edges, watertight fans), near-plane and guard-band 
 ./rasterizer [--backend NAME] [--threads N] [--tile-size N] [--model PATH] [--shading flat|smooth] [--textures on|off]
 ```
 
-WASD to move, Space / Shift for up / down, mouse to look, Esc to quit. The window title shows the backend's frame time.
+WASD to move, Space / Shift for up / down, mouse to look, `=` / `-` for speed, **M** to toggle 4× MSAA, **N** to toggle mipmaps, Esc to quit. The window title shows the backend's frame time and current settings.
+
+`--inside` is for scenes you walk through, such as the Amazon Lumberyard Bistro: it scales the scene to a 50-unit radius and starts the camera at its centre.
+
+```bash
+# Bistro interior, starting just inside the front door looking at the bar and dining room
+./rasterizer --model ../assets/models/Amazon/Interior/interior.obj --inside --backend pthreads --msaa 4 \
+    --start -30,225,-70 --yaw -22 --pitch -12
+```
+
+`--start X,Y,Z` (in the model file's own units), `--yaw` and `--pitch` set the starting camera. Press **P** in the viewer to print the current camera as these flags.
 
 ## **Project Layout**
 

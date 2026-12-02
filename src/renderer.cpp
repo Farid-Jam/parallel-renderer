@@ -7,9 +7,10 @@
 
 namespace my_renderer {
     Renderer::Renderer(int w, int h, std::shared_ptr<const MeshData> meshData, std::unique_ptr<Backend> be,
-        const Mat4& modelMatrix, Shading shadingMode, bool useTextures)
+        const Mat4& modelMatrix, const Camera& startCamera, Shading shadingMode, bool useTextures,
+        int msaaSamples, bool useMipmaps)
         : mesh(std::move(meshData)), backend(std::move(be)), framebuffer(w, h), width(w), height(h),
-          shading(shadingMode), textures(useTextures) {
+          shading(shadingMode), textures(useTextures), msaa(msaaSamples), mipmaps(useMipmaps) {
         if (SDL_Init(SDL_INIT_VIDEO) < 0) throw std::runtime_error(SDL_GetError());
 
         window = SDL_CreateWindow("Software Rasterizer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -21,6 +22,7 @@ namespace my_renderer {
         if (surface->format->BytesPerPixel != 4) throw std::runtime_error("expected a 32-bit window surface");
 
         SDL_SetRelativeMouseMode(SDL_TRUE);
+        camera = startCamera;
         camera.aspectRatio = static_cast<float>(width) / height;
         projM = project(camera.fov, camera.farPlane, camera.nearPlane, camera.aspectRatio);
         modelM = modelMatrix;
@@ -51,7 +53,23 @@ namespace my_renderer {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) running = false;
-            if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE) running = false;
+            if (event.type == SDL_KEYDOWN) {
+                switch (event.key.keysym.sym) {
+                    case SDLK_ESCAPE: running = false; break;
+                    case SDLK_EQUALS: case SDLK_KP_PLUS: camera.speed *= 2.0f; break;   // faster
+                    case SDLK_MINUS: case SDLK_KP_MINUS: camera.speed *= 0.5f; break;   // slower
+                    case SDLK_m: msaa = msaa == 1 ? 4 : 1; break;                       // anti-aliasing
+                    case SDLK_n: mipmaps = !mipmaps; break;                              // mipmapping
+                    case SDLK_p: {                                                         // print camera
+                        Vec3 p = (camera.pos - sourceOffset) * (1.0f / sourceScale) + sourceCenter;
+                        std::printf("--start %.0f,%.0f,%.0f --yaw %.0f --pitch %.0f\n",
+                            p.x, p.y, p.z, camera.yaw, camera.pitch);
+                        std::fflush(stdout);
+                        break;
+                    }
+                    default: break;
+                }
+            }
 
             if (event.type == SDL_MOUSEMOTION) {
                 camera.yaw += camera.sensitivity * event.motion.xrel;
@@ -91,6 +109,17 @@ namespace my_renderer {
         params.farPlane = camera.farPlane;
         params.shading = shading;
         params.textures = textures;
+        params.background = 0xFF96B9DCu;
+        // Sky gradient behind the scene: pale horizon (what you see through windows) to light blue.
+        const float tanHalf = std::tan(toRadians(camera.fov) * 0.5f);
+        params.sky.enabled = 1;
+        params.sky.forward = camera.front;
+        params.sky.rayDx = camera.right * (tanHalf * camera.aspectRatio);
+        params.sky.rayDy = camera.up * tanHalf;
+        params.sky.horizon = {0.93f, 0.92f, 0.88f};
+        params.sky.zenith = {0.52f, 0.70f, 0.90f};
+        params.msaa = msaa;
+        params.mipmaps = mipmaps;
 
         FrameStats stats;
         backend->render(*mesh, params, framebuffer, stats);
@@ -99,9 +128,11 @@ namespace my_renderer {
         ++accumulatedFrames;
         uint64_t now = SDL_GetPerformanceCounter();
         if (now - lastTitleUpdate > SDL_GetPerformanceFrequency() / 2) {
-            char title[160];
-            std::snprintf(title, sizeof(title), "Software Rasterizer - %s x%d - %.2f ms/frame",
-                backend->name().c_str(), backend->threads(), accumulatedMs / accumulatedFrames);
+            char title[256];
+            std::snprintf(title, sizeof(title),
+                "Software Rasterizer - %s x%d - %.2f ms/frame - MSAA %dx (M) - mipmaps %s (N) - speed %g (=/-)",
+                backend->name().c_str(), backend->threads(), accumulatedMs / accumulatedFrames, msaa,
+                mipmaps ? "on" : "off", camera.speed);
             SDL_SetWindowTitle(window, title);
             accumulatedMs = 0.0;
             accumulatedFrames = 0;

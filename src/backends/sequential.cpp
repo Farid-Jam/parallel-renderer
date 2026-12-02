@@ -25,7 +25,7 @@ namespace my_renderer {
                     const ShadingContext ctx = makeShadingContext(mesh, params);
 
                     auto t0 = Clock::now();
-                    fb.clear();
+                    clearTile(fb, {0, 0, fb.width, fb.height}, params);
 
                     auto t1 = Clock::now();
                     transformVertices(mesh.vertices.data(), clipVerts.data(), 0, numVerts, params);

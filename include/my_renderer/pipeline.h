@@ -46,6 +46,10 @@ namespace my_renderer {
         Vec3 lightDir = {0.3f, 0.8f, 0.5f};  // world space, pointing towards the light (normalised on use)
         Shading shading = Shading::Smooth;
         bool textures = true;
+        uint32_t background = 0u;          // 0xAARRGGBB colour of pixels no triangle covers
+        SkyGradient sky;                   // if enabled, replaces `background` with a sky gradient
+        bool mipmaps = true;               // trilinear mipmapping (off = full-resolution bilinear)
+        int msaa = 1;                      // samples per pixel: 1 (off) or 4
 
         // Plain-data subset used by setup (shared with the GPU).
         SetupParams setupParams(int width, int height) const {
@@ -92,7 +96,13 @@ namespace my_renderer {
     struct ShadingContext {
         std::vector<TextureView> textures;    // views of MeshData::textures
         Vec3 lightDir = {0.0f, 0.0f, 1.0f};   // normalised
+        int msaa = 1;                         // samples per pixel (1 or 4)
+        uint32_t background = 0u;             // MSAA samples start as the background
+        SkyGradient sky;
     };
+
+    // Stage 1 for one tile: depth to 0 (far) and colour to the background or sky.
+    void clearTile(Framebuffer& fb, const Tile& tile, const FrameParams& params);
 
     ShadingContext makeShadingContext(const MeshData& mesh, const FrameParams& params);
 

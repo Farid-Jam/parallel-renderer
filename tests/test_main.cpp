@@ -240,8 +240,9 @@ TEST(lighting_is_in_world_space) {
             for (size_t i = 0; i < fb.depth.size(); ++i)
                 if (fb.depth[i] > 0.0f) { colours[k] = fb.color[i]; break; }
         }
-        // Lambert: 0.15 + 0.85 * cos(45 deg) = 0.751 -> 192
-        uint32_t expected = 0xFF000000u | (192u << 16) | (192u << 8) | 192u;
+        // Surface normal +z, light 45 degrees above it: same value from both cameras.
+        const float light = lambert({0.0f, 0.0f, 1.0f}, normalize(Vec3{0.0f, 1.0f, 1.0f}));
+        uint32_t expected = packColour(light, light, light);
         CHECK(colours[0] == expected);
         CHECK(colours[1] == expected);
     }
@@ -291,6 +292,29 @@ TEST(obj_loads_materials_textures_and_missing_normals) {
     fs::remove_all(dir);
 }
 
+TEST(mtl_texture_paths_with_backslashes_spaces_options_and_case) {
+    // Like the Amazon Bistro: Windows separators, a space in a file name, and
+    // file-name case that differs from the file on disk.
+    namespace fs = std::filesystem;
+    fs::path root = fs::temp_directory_path() / "parallel_renderer_test_paths";
+    fs::remove_all(root);
+    fs::create_directories(root / "Scene");
+    fs::create_directories(root / "Textures");
+    uint32_t px[4] = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu};
+    CHECK(writePPM((root / "Textures" / "Metal_ Roll_Diff.ppm").string(), px, 2, 2));
+    std::ofstream(root / "Scene" / "scene.mtl") << "newmtl m\nKd 1 1 1\nmap_Kd -s 2 2 1 ..\\textures\\metal_ roll_diff.ppm\n";
+    std::ofstream(root / "Scene" / "scene.obj")
+        << "mtllib scene.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl m\nf 1/1 2/2 3/3\n";
+
+    auto mesh = MeshData::fromOBJ((root / "Scene" / "scene.obj").string());
+    CHECK(mesh != nullptr);
+    if (mesh) {
+        CHECK(mesh->textures.size() == 1);
+        CHECK(mesh->materials.size() == 2 && mesh->materials[1].texture == 0);
+    }
+    fs::remove_all(root);
+}
+
 TEST(texture_sampling_hits_texel_centres_and_wraps) {
     Texture t;
     t.width = 2;
@@ -302,6 +326,292 @@ TEST(texture_sampling_hits_texel_centres_and_wraps) {
     CHECK_NEAR(blue.z, 1.0, 1e-6); CHECK_NEAR(blue.x, 0.0, 1e-6);
     Vec3 wrapped = t.sample(1.25f, -0.25f);   // same texel as (0.25, 0.75)
     CHECK_NEAR(wrapped.x, 1.0, 1e-6); CHECK_NEAR(wrapped.y, 0.0, 1e-6);
+}
+
+// ---------------------------------------------------------------- cut-outs, emission, background
+
+namespace {
+    // Screen-aligned quad (identity transforms) with u running u0..u1 left to right.
+    MeshData quadMesh(float u0, float u1, bool clockwise = false) {
+        MeshData m;
+        const Vec3 pos[4] = {{-0.8f, -0.8f, 0}, {0.8f, -0.8f, 0}, {0.8f, 0.8f, 0}, {-0.8f, 0.8f, 0}};
+        const Vec2 uv[4] = {{u0, 0.5f}, {u1, 0.5f}, {u1, 0.5f}, {u0, 0.5f}};
+        for (int i = 0; i < 4; ++i) {
+            Vertex v{};
+            v.position = pos[i];
+            v.normal = {0.0f, 0.0f, clockwise ? -1.0f : 1.0f};   // consistent with the winding
+            v.texCoord = uv[i];
+            m.vertices.push_back(v);
+        }
+        m.indices = clockwise ? std::vector<uint32_t>{0, 2, 1, 0, 3, 2} : std::vector<uint32_t>{0, 1, 2, 0, 2, 3};
+        m.materials.push_back(Material{});
+        m.triangleMaterials.assign(2, 0u);
+        return m;
+    }
+
+    Texture solidTexture(std::vector<uint32_t> texels, int w, int h, bool hasAlpha = false) {
+        Texture t;
+        t.width = w;
+        t.height = h;
+        t.texels = std::move(texels);
+        t.hasAlpha = hasAlpha;
+        return t;
+    }
+}
+
+TEST(alpha_mask_cuts_out_pixels_and_writes_no_depth) {
+    // Greyscale mask: black texel then white texel. u runs 0.25..0.75 across the quad, so
+    // the mask ramps 0 -> 1 and the left half (mask < 0.5) is cut out.
+    MeshData m = quadMesh(0.25f, 0.75f);
+    m.textures.push_back(solidTexture({0xFF000000u, 0xFFFFFFFFu}, 2, 1));
+    m.materials[0].alphaTexture = 0;
+    Framebuffer fb = render(m, orthoParams());
+    int left = 0, right = 0;
+    for (int y = 10; y < 54; ++y) {
+        left += fb.depth[y * W + 12] > 0.0f;
+        right += fb.depth[y * W + 51] > 0.0f;
+    }
+    CHECK(left == 0);
+    CHECK(right == 44);
+    int covered = countCovered(fb);
+    CHECK(covered > 800 && covered < 1500);   // about half of the ~51x51 quad
+}
+
+TEST(alpha_mask_uses_alpha_channel_when_present) {
+    // RGBA mask: colour is white everywhere, alpha is 0 then 255.
+    MeshData m = quadMesh(0.25f, 0.75f);
+    m.textures.push_back(solidTexture({0x00FFFFFFu, 0xFFFFFFFFu}, 2, 1, true));
+    m.materials[0].alphaTexture = 0;
+    Framebuffer fb = render(m, orthoParams());
+    CHECK(fb.depth[32 * W + 12] == 0.0f);
+    CHECK(fb.depth[32 * W + 51] > 0.0f);
+}
+
+TEST(cut_out_materials_are_double_sided) {
+    MeshData plain = quadMesh(0.25f, 0.75f, /*clockwise=*/true);
+    CHECK(countCovered(render(plain, orthoParams())) == 0);   // back face culled
+
+    MeshData leaf = quadMesh(0.25f, 0.75f, /*clockwise=*/true);
+    leaf.textures.push_back(solidTexture({0xFFFFFFFFu, 0xFFFFFFFFu}, 2, 1));   // fully opaque mask
+    leaf.materials[0].alphaTexture = 0;
+    FrameParams p = orthoParams();
+    p.lightDir = {0.0f, 0.0f, 1.0f};   // towards the camera (lightDir points at the light)
+    Framebuffer fb = render(leaf, p);
+    CHECK(countCovered(fb) > 2000);
+    // The geometric normal faces away (-z); flipped for the visible back side it faces the
+    // light, so the surface gets full sun. Unflipped it would get only ambient light.
+    const float lit = lambert({0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f});
+    const uint32_t litColour = packColour(lit, lit, lit);
+    CHECK(fb.color[32 * W + 32] == litColour);
+    p.shading = Shading::Smooth;   // vertex normals (-z, like the face) are flipped the same way
+    CHECK(render(leaf, p).color[32 * W + 32] == litColour);
+    p.lightDir = {0.0f, 0.0f, -1.0f};   // light behind the sheet: only ambient on the visible side
+    CHECK(render(leaf, p).color[32 * W + 32] != litColour);
+}
+
+TEST(emission_is_added_to_the_lit_colour) {
+    MeshData m = quadMesh(0.25f, 0.75f);
+    m.materials[0].diffuse = {0.0f, 0.0f, 0.0f};
+    m.materials[0].emission = {1.0f, 0.5f, 0.0f};
+    for (Shading mode : {Shading::Flat, Shading::Smooth}) {
+        FrameParams p = orthoParams();
+        p.shading = mode;
+        CHECK(render(m, p).color[32 * W + 32] == 0xFFFF8000u);
+    }
+    // Emission texture modulates Ke.
+    m.textures.push_back(solidTexture({0xFF808080u, 0xFF808080u}, 2, 1));
+    m.materials[0].emissionTexture = 0;
+    m.materials[0].emission = {2.0f, 2.0f, 2.0f};
+    uint32_t c = render(m, orthoParams()).color[32 * W + 32];
+    CHECK(c == 0xFFFFFFFFu);   // 2 * 128/255 > 1, clamped
+}
+
+TEST(background_colour_fills_uncovered_pixels) {
+    FrameParams p = orthoParams();
+    p.background = 0xFF123456u;
+    Framebuffer fb = render(quadMesh(0.25f, 0.75f), p);
+    CHECK(fb.color[0] == 0xFF123456u);
+    CHECK(fb.depth[0] == 0.0f);
+    CHECK(fb.color[32 * W + 32] != 0xFF123456u);
+}
+
+TEST(sky_gradient_goes_from_horizon_to_zenith) {
+    FrameParams p = orthoParams();
+    p.sky.enabled = 1;
+    p.sky.forward = {0.0f, 0.0f, -1.0f};   // looking at the horizon
+    p.sky.rayDx = {1.0f, 0.0f, 0.0f};
+    p.sky.rayDy = {0.0f, 1.0f, 0.0f};
+    p.sky.horizon = {1.0f, 1.0f, 1.0f};
+    p.sky.zenith = {0.0f, 0.0f, 1.0f};
+    for (int msaa : {1, 4}) {
+        p.msaa = msaa;
+        Framebuffer fb = render(MeshData{}, p);
+        const uint32_t top = fb.color[0], middle = fb.color[(H / 2) * W], bottom = fb.color[(H - 1) * W];
+        CHECK(((top >> 16) & 0xFF) < ((middle >> 16) & 0xFF));   // less red (bluer) looking up
+        CHECK(bottom == 0xFFFFFFFFu);                              // below the horizon: horizon colour
+        CHECK(fb.depth[0] == 0.0f);
+    }
+}
+
+TEST(parallel_backends_match_sequential_with_material_features) {
+    // Cut-outs, double-sided back faces, emission (constant and textured) and a background.
+    MeshData front = quadMesh(0.2f, 1.7f);
+    MeshData back = quadMesh(-0.3f, 0.9f, /*clockwise=*/true);
+    MeshData m;
+    for (const MeshData* part : {&front, &back}) {
+        uint32_t base = static_cast<uint32_t>(m.vertices.size());
+        for (Vertex v : part->vertices) {
+            v.position.z = part == &front ? 0.0f : 0.3f;
+            v.position.x *= part == &front ? 1.0f : 0.7f;
+            m.vertices.push_back(v);
+        }
+        for (uint32_t i : part->indices) m.indices.push_back(base + i);
+    }
+    m.textures.push_back(solidTexture({0xFF000000u, 0xFFFFFFFFu, 0xFF404040u, 0xFFC0C0C0u}, 2, 2));
+    {
+        // 16x16 coloured checker, mipmapped and minified by the quads' UV range.
+        std::vector<uint32_t> texels(256);
+        for (int i = 0; i < 256; ++i) texels[i] = ((i / 16 + i) % 2) ? 0xFF20FF80u : 0xFF8020FFu;
+        m.textures.push_back(solidTexture(texels, 16, 16));
+        m.textures.back().buildMipmaps();
+    }
+    Material cut;
+    cut.alphaTexture = 0;
+    cut.texture = 1;
+    cut.emission = {0.3f, 0.1f, 0.0f};
+    Material glow;
+    glow.diffuse = {0.2f, 0.2f, 0.2f};
+    glow.emission = {0.5f, 0.5f, 0.5f};
+    glow.emissionTexture = 1;
+    m.materials = {Material{}, cut, glow};
+    m.triangleMaterials = {1, 2, 1, 1};
+
+    for (Shading mode : {Shading::Flat, Shading::Smooth})
+    for (int msaa : {1, 4})
+    for (bool mipmaps : {true, false}) {
+        FrameParams p = orthoParams();
+        p.shading = mode;
+        p.background = 0xFF336699u;
+        p.msaa = msaa;
+        p.mipmaps = mipmaps;
+        p.sky.enabled = msaa == 4;   // flat background with 1 sample, sky gradient with 4
+        p.sky.forward = {0.0f, 0.2f, -1.0f};
+        p.sky.rayDx = {0.6f, 0.0f, 0.0f};
+        p.sky.rayDy = {0.0f, 0.6f, 0.1f};
+        p.sky.horizon = {0.9f, 0.9f, 0.85f};
+        p.sky.zenith = {0.4f, 0.6f, 0.9f};
+        Framebuffer ref = render(m, p);
+        CHECK(countCovered(ref) > 500);
+        for (const std::string& name : availableBackends()) {
+            if (name == "seq") continue;
+            BackendConfig cfg;
+            cfg.threads = 3;
+            cfg.tileSize = 16;
+            auto backend = makeBackend(name, cfg);
+            Framebuffer fb(W, H);
+            FrameStats stats;
+            backend->render(m, p, fb, stats);
+            if (fb.color != ref.color || fb.depth != ref.depth) {
+                std::fprintf(stderr, "  %s differs from seq with material features (msaa %d, mipmaps %d)\n",
+                    name.c_str(), msaa, static_cast<int>(mipmaps));
+                ++g_failures;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- mipmaps & MSAA
+
+TEST(mipmap_chain_is_box_filtered_down_to_1x1) {
+    Texture t = solidTexture({0xFF000000u, 0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u}, 2, 2);
+    t.buildMipmaps();
+    CHECK(t.levels.size() == 2);
+    CHECK(t.texels.size() == 5);
+    if (t.levels.size() == 2) {
+        CHECK(t.levels[1].width == 1 && t.levels[1].height == 1 && t.levels[1].offset == 4);
+        // Each channel: (0 + 0 + 0 + 255 + 2) / 4 = 64.
+        CHECK(t.texels[4] == 0xFF404040u);
+    }
+    Texture odd = solidTexture(std::vector<uint32_t>(5 * 3, 0xFF808080u), 5, 3);
+    odd.buildMipmaps();
+    CHECK(odd.levels.size() == 3);   // 5x3 -> 2x1 -> 1x1
+    CHECK(odd.texels.back() == 0xFF808080u);
+}
+
+TEST(log2_approximation_is_accurate) {
+    for (float x : {1.0f, 2.0f, 1024.0f, 0.25f}) CHECK_NEAR(log2Approx(x), std::log2(x), 1e-6);
+    for (float x : {1.3f, 3.7f, 10.0f, 1000.0f, 12345.6f}) CHECK_NEAR(log2Approx(x), std::log2(x), 0.01);
+}
+
+TEST(mipmaps_remove_aliasing_on_minified_textures) {
+    // 64x64 one-texel black/white checker repeated 16 times across the quad: ~20 texels
+    // per pixel. Without mipmaps, pixels hit individual black or white texels; with
+    // mipmaps they average to mid-grey.
+    std::vector<uint32_t> texels(64 * 64);
+    for (int i = 0; i < 64 * 64; ++i) texels[i] = ((i / 64 + i) % 2) ? 0xFFFFFFFFu : 0xFF000000u;
+    // Non-integer texels per pixel, so unfiltered samples land at varying texel phases.
+    MeshData m = quadMesh(0.0f, 13.37f);
+    for (auto& v : m.vertices) v.texCoord.y = v.position.y * 7.31f;
+    m.textures.push_back(solidTexture(texels, 64, 64));
+    m.textures.back().buildMipmaps();
+    m.materials[0].texture = 0;
+    FrameParams p = orthoParams();
+    p.lightDir = {0.0f, 0.0f, 1.0f};   // fully lit: colour = texture
+    double deviation[2] = {0, 0};
+    for (int mip = 0; mip < 2; ++mip) {
+        p.mipmaps = mip == 1;
+        Framebuffer fb = render(m, p);
+        int n = 0;
+        for (int y = 16; y < 48; ++y)
+            for (int x = 16; x < 48; ++x, ++n) deviation[mip] += std::fabs(((fb.color[y * W + x] >> 8) & 0xFF) - 127.5);
+        deviation[mip] /= n;
+    }
+    CHECK(deviation[0] > 20.0);   // aliased: scattered dark and light pixels (measured ~32)
+    CHECK(deviation[1] < 5.0);    // filtered: close to grey (measured ~0.5)
+}
+
+TEST(msaa_smooths_edges_and_keeps_interiors) {
+    // Triangle with a long diagonal edge.
+    auto mesh = triangleMesh({{ndcX(8.3f), ndcY(56.1f), 0}, {ndcX(57.6f), ndcY(56.1f), 0}, {ndcX(57.6f), ndcY(7.4f), 0}});
+    FrameParams p = orthoParams();
+    p.background = 0xFF000000u;
+    Framebuffer one = render(mesh, p);
+    p.msaa = 4;
+    Framebuffer four = render(mesh, p);
+    const uint32_t full = one.color[50 * W + 55];
+    int partial = 0, interiorSame = 0, interior = 0;
+    for (int i = 0; i < W * H; ++i) {
+        uint32_t c = four.color[i];
+        if (c != full && c != 0xFF000000u) ++partial;            // blended edge pixel
+        if (one.color[i] == full && one.color[i - (i % W > 0)] == full && one.color[i + (i % W < W - 1)] == full
+            && i > W && i < W * (H - 1) && one.color[i - W] == full && one.color[i + W] == full) {
+            ++interior;
+            interiorSame += c == full;
+        }
+    }
+    CHECK(partial > 30);                 // the diagonal edge is anti-aliased
+    CHECK(interior > 500 && interiorSame == interior);
+    CHECK(four.color[0] == 0xFF000000u); // uncovered stays background
+}
+
+TEST(msaa_images_are_identical_across_tile_sizes) {
+    SceneSpec spec;
+    spec.sphereTriangles = 20000;
+    spec.instances = 4;
+    Scene scene = buildScene(spec);
+    FrameParams p;
+    float dist = scene.radius * 2.2f;
+    p.nearPlane = 0.05f;
+    p.farPlane = dist + 2.0f * scene.radius;
+    p.msaa = 4;
+    p.setTransforms(identity(), lookAt(scene.center + Vec3{0.3f * dist, 0.4f * dist, dist}, scene.center, {0, 1, 0}),
+        project(60.0f, p.farPlane, p.nearPlane, 320.0f / 200.0f));
+    Framebuffer ref = render(scene.mesh, p, 320, 200, 64);
+    for (int ts : {7, 16}) {
+        Framebuffer other = render(scene.mesh, p, 320, 200, ts);
+        CHECK(other.color == ref.color);
+        CHECK(other.depth == ref.depth);
+    }
 }
 
 // ---------------------------------------------------------------- determinism & scenes
@@ -371,9 +681,11 @@ TEST(parallel_backends_match_sequential_when_clipping) {
         triangleMesh({{-1000, -1000, -1}, {3000, -1000, -1}, {-1000, 3000, -1},
                       {-2, -2, 3}, {2, -2, -4}, {0, 3, -4}}),
     };
-    for (size_t m = 0; m < meshes.size(); ++m) {
+    for (size_t m = 0; m < meshes.size(); ++m)
+    for (int msaa : {1, 4}) {
         FrameParams p = perspectiveParams(lookAt({0.3f, 0.2f, 0.0f}, {0.0f, -0.5f, -5.0f}, {0, 1, 0}));
         p.shading = Shading::Smooth;
+        p.msaa = msaa;
         Framebuffer ref = render(meshes[m], p);
         CHECK(countCovered(ref) > 0);
         for (const std::string& name : availableBackends()) {
@@ -386,7 +698,7 @@ TEST(parallel_backends_match_sequential_when_clipping) {
             FrameStats stats;
             backend->render(meshes[m], p, fb, stats);
             if (fb.color != ref.color || fb.depth != ref.depth) {
-                std::fprintf(stderr, "  %s differs from seq on clipping mesh %zu\n", name.c_str(), m);
+                std::fprintf(stderr, "  %s differs from seq on clipping mesh %zu (msaa %d)\n", name.c_str(), m, msaa);
                 ++g_failures;
             }
         }

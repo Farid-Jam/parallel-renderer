@@ -28,13 +28,14 @@ namespace my_renderer {
             depth.assign(static_cast<size_t>(w) * h, 0.0f);
         }
 
-        void clear() { clearRect({0, 0, width, height}); }
+        // Fills colour with `background` and depth with 0 (infinitely far).
+        void clear(uint32_t background = 0u) { clearRect({0, 0, width, height}, background); }
 
-        void clearRect(const Tile& r) {
+        void clearRect(const Tile& r, uint32_t background = 0u) {
             for (int y = r.y0; y < r.y1; ++y) {
                 size_t row = static_cast<size_t>(y) * width;
                 for (int x = r.x0; x < r.x1; ++x) {
-                    color[row + x] = 0u;
+                    color[row + x] = background;
                     depth[row + x] = 0.0f;
                 }
             }
