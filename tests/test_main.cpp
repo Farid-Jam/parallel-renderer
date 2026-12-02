@@ -363,6 +363,36 @@ TEST(parallel_backends_match_sequential_exactly) {
     }
 }
 
+TEST(parallel_backends_match_sequential_when_clipping) {
+    // Triangles crossing the near plane and the guard band exercise clipping,
+    // which can turn one triangle into several.
+    std::vector<MeshData> meshes = {
+        triangleMesh({{-5, -1, 5}, {5, -1, 5}, {0, -1, -10}}),
+        triangleMesh({{-1000, -1000, -1}, {3000, -1000, -1}, {-1000, 3000, -1},
+                      {-2, -2, 3}, {2, -2, -4}, {0, 3, -4}}),
+    };
+    for (size_t m = 0; m < meshes.size(); ++m) {
+        FrameParams p = perspectiveParams(lookAt({0.3f, 0.2f, 0.0f}, {0.0f, -0.5f, -5.0f}, {0, 1, 0}));
+        p.shading = Shading::Smooth;
+        Framebuffer ref = render(meshes[m], p);
+        CHECK(countCovered(ref) > 0);
+        for (const std::string& name : availableBackends()) {
+            if (name == "seq") continue;
+            BackendConfig cfg;
+            cfg.threads = 3;
+            cfg.tileSize = 16;
+            auto backend = makeBackend(name, cfg);
+            Framebuffer fb(W, H);
+            FrameStats stats;
+            backend->render(meshes[m], p, fb, stats);
+            if (fb.color != ref.color || fb.depth != ref.depth) {
+                std::fprintf(stderr, "  %s differs from seq on clipping mesh %zu\n", name.c_str(), m);
+                ++g_failures;
+            }
+        }
+    }
+}
+
 TEST(sphere_has_requested_triangle_count) {
     MeshData m = makeUVSphere(10000);
     CHECK(m.indices.size() / 3 == 10000);

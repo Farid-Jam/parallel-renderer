@@ -47,6 +47,19 @@ namespace my_renderer {
         Shading shading = Shading::Smooth;
         bool textures = true;
 
+        // Plain-data subset used by setup (shared with the GPU).
+        SetupParams setupParams(int width, int height) const {
+            SetupParams s;
+            s.nearPlane = nearPlane;
+            s.farPlane = farPlane;
+            s.lightDir = normalize(lightDir);
+            s.width = width;
+            s.height = height;
+            s.smooth = shading == Shading::Smooth;
+            s.textures = textures;
+            return s;
+        }
+
         void setTransforms(const Mat4& modelM, const Mat4& view, const Mat4& proj) {
             model = modelM;
             viewProj = proj * view;
@@ -54,13 +67,6 @@ namespace my_renderer {
         }
     };
 
-    // Output of stage 2 for one vertex.
-    struct ClipVertex {
-        Vec4 clip;      // clip-space position
-        Vec3 world;     // world-space position (for face normals)
-        Vec3 normal;    // world-space unit normal
-        Vec2 uv;
-    };
 
     struct TileGrid {
         int width = 0, height = 0;

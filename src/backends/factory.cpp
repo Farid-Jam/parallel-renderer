@@ -19,6 +19,7 @@ namespace my_renderer {
 #endif
 #ifdef RENDERER_HAS_CUDA
                 {"cuda", makeCudaBackend},
+                {"cuda-raster", makeCudaRasterBackend},
 #endif
             };
             return backends;

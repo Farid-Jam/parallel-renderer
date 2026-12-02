@@ -21,6 +21,7 @@ namespace my_renderer {
 #endif
 
 #ifdef RENDERER_HAS_CUDA
-    std::unique_ptr<Backend> makeCudaBackend(const BackendConfig& config);
+    std::unique_ptr<Backend> makeCudaBackend(const BackendConfig& config);          // whole pipeline on the GPU
+    std::unique_ptr<Backend> makeCudaRasterBackend(const BackendConfig& config);    // only rasterization on the GPU
 #endif
 }

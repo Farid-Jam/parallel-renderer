@@ -12,7 +12,8 @@ This project compares parallelization strategies for a 3D software rasterizer wr
 | Sequential (baseline) | `--backend seq` | ✅ |
 | OpenMP | `--backend omp` | ✅ |
 | POSIX threads | `--backend pthreads` | ✅ |
-| CUDA | `--backend cuda` | step 1: rasterization on the GPU (needs `-DENABLE_CUDA=ON`) |
+| CUDA, whole pipeline | `--backend cuda` | ✅ (needs `-DENABLE_CUDA=ON`) |
+| CUDA, raster only | `--backend cuda-raster` | ✅ (needs `-DENABLE_CUDA=ON`) |
 
 All backends are measured with the same headless benchmark across resolutions, scene complexities, thread counts and tile sizes.
 
@@ -202,6 +203,19 @@ third_party/stb/  stb_image (vendored)
 * **Synchronization:** each stage uses an OpenMP `parallel for` to distribute work. All iterations finish before the next stage begins.
 * **Scheduling:** **`--schedule static`** assigns work at the start, **`--schedule dynamic`** assigns work one item at a time as threads finish.
 * When OpenMP is enabled, the unit tests compare its colour and depth buffers against `seq` with 1, 3, and 8 threads for both schedules.
+
+### CUDA backends
+
+[`src/backends/cuda.cu`](src/backends/cuda.cu) has two backends, so the report can compare offloading one stage with offloading everything:
+
+* **`cuda-raster`**: the CPU runs transform, setup and binning as `seq` does; the screen triangles and per-tile lists are uploaded every frame and only rasterization runs on the GPU.
+* **`cuda`**: the whole pipeline runs on the GPU. The mesh, materials and textures are uploaded once, and only the finished image is copied back each frame.
+  * **transform**: 1 thread per vertex.
+  * **setup**: 1 thread per triangle. Clipping makes the output size vary, so a count pass, a prefix sum (CUB) and a write pass keep screen triangles in input order.
+  * **bin**: each screen triangle writes a (tile, triangle) pair per tile it touches; a stable radix sort by tile (CUB) groups them while keeping triangle order.
+  * **raster**: one 16×16 thread block per tile, triangles staged in shared memory, depth and colour in registers (no atomics).
+* All per-vertex, per-triangle and per-pixel maths is shared with the CPU through [`raster_core.h`](include/my_renderer/raster_core.h). With `--fmad=false` on the GPU and `-ffp-contract=off` on the CPU, both backends' images are bit-identical to `seq` (unit-tested, including clipping).
+* `transfer_ms` is host↔device copying: the triangle upload and image download for `cuda-raster`, the image download only for `cuda`. GPU stage times come from CUDA events.
 
 ### Adding a backend
 
