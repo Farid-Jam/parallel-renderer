@@ -102,7 +102,15 @@ namespace my_renderer {
         params.farPlane = camera.farPlane;
         params.shading = shading;
         params.textures = textures;
-        params.background = 0xFF96B9DCu;   // sky blue
+        params.background = 0xFF96B9DCu;
+        // Sky gradient behind the scene: pale horizon (what you see through windows) to light blue.
+        const float tanHalf = std::tan(toRadians(camera.fov) * 0.5f);
+        params.sky.enabled = 1;
+        params.sky.forward = camera.front;
+        params.sky.rayDx = camera.right * (tanHalf * camera.aspectRatio);
+        params.sky.rayDy = camera.up * tanHalf;
+        params.sky.horizon = {0.93f, 0.92f, 0.88f};
+        params.sky.zenith = {0.52f, 0.70f, 0.90f};
         params.msaa = msaa;
         params.mipmaps = mipmaps;
 

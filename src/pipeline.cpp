@@ -94,6 +94,20 @@ namespace my_renderer {
         return t;
     }
 
+    void clearTile(Framebuffer& fb, const Tile& tile, const FrameParams& params) {
+        if (!params.sky.enabled) {
+            fb.clearRect(tile, params.background);
+            return;
+        }
+        for (int y = tile.y0; y < tile.y1; ++y) {
+            const size_t row = static_cast<size_t>(y) * fb.width;
+            for (int x = tile.x0; x < tile.x1; ++x) {
+                fb.color[row + x] = backgroundAt(params.sky, params.background, x, y, fb.width, fb.height);
+                fb.depth[row + x] = 0.0f;
+            }
+        }
+    }
+
     ShadingContext makeShadingContext(const MeshData& mesh, const FrameParams& params) {
         ShadingContext ctx;
         ctx.textures.reserve(mesh.textures.size());
@@ -105,6 +119,7 @@ namespace my_renderer {
         ctx.lightDir = normalize(params.lightDir);
         ctx.msaa = params.msaa == kMsaaSamples ? kMsaaSamples : 1;
         ctx.background = params.background;
+        ctx.sky = params.sky;
         return ctx;
     }
 
@@ -219,7 +234,13 @@ namespace my_renderer {
         const int tileW = tile.x1 - tile.x0, tileH = tile.y1 - tile.y0;
         const size_t count = static_cast<size_t>(tileW) * tileH * kMsaaSamples;
         sampleDepth.assign(count, 0.0f);
-        sampleColour.assign(count, ctx.background);
+        sampleColour.resize(count);
+        for (int y = 0; y < tileH; ++y)
+            for (int x = 0; x < tileW; ++x) {
+                const uint32_t bg = backgroundAt(ctx.sky, ctx.background, tile.x0 + x, tile.y0 + y, fb.width, fb.height);
+                uint32_t* samples = &sampleColour[(static_cast<size_t>(y) * tileW + x) * kMsaaSamples];
+                for (int s = 0; s < kMsaaSamples; ++s) samples[s] = bg;
+            }
 
         for (const auto& chunk : chunks)
             for (uint32_t i : chunk.bins[tileIndex])

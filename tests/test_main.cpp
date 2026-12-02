@@ -432,6 +432,24 @@ TEST(background_colour_fills_uncovered_pixels) {
     CHECK(fb.color[32 * W + 32] != 0xFF123456u);
 }
 
+TEST(sky_gradient_goes_from_horizon_to_zenith) {
+    FrameParams p = orthoParams();
+    p.sky.enabled = 1;
+    p.sky.forward = {0.0f, 0.0f, -1.0f};   // looking at the horizon
+    p.sky.rayDx = {1.0f, 0.0f, 0.0f};
+    p.sky.rayDy = {0.0f, 1.0f, 0.0f};
+    p.sky.horizon = {1.0f, 1.0f, 1.0f};
+    p.sky.zenith = {0.0f, 0.0f, 1.0f};
+    for (int msaa : {1, 4}) {
+        p.msaa = msaa;
+        Framebuffer fb = render(MeshData{}, p);
+        const uint32_t top = fb.color[0], middle = fb.color[(H / 2) * W], bottom = fb.color[(H - 1) * W];
+        CHECK(((top >> 16) & 0xFF) < ((middle >> 16) & 0xFF));   // less red (bluer) looking up
+        CHECK(bottom == 0xFFFFFFFFu);                              // below the horizon: horizon colour
+        CHECK(fb.depth[0] == 0.0f);
+    }
+}
+
 TEST(parallel_backends_match_sequential_with_material_features) {
     // Cut-outs, double-sided back faces, emission (constant and textured) and a background.
     MeshData front = quadMesh(0.2f, 1.7f);
@@ -473,6 +491,12 @@ TEST(parallel_backends_match_sequential_with_material_features) {
         p.background = 0xFF336699u;
         p.msaa = msaa;
         p.mipmaps = mipmaps;
+        p.sky.enabled = msaa == 4;   // flat background with 1 sample, sky gradient with 4
+        p.sky.forward = {0.0f, 0.2f, -1.0f};
+        p.sky.rayDx = {0.6f, 0.0f, 0.0f};
+        p.sky.rayDy = {0.0f, 0.6f, 0.1f};
+        p.sky.horizon = {0.9f, 0.9f, 0.85f};
+        p.sky.zenith = {0.4f, 0.6f, 0.9f};
         Framebuffer ref = render(m, p);
         CHECK(countCovered(ref) > 500);
         for (const std::string& name : availableBackends()) {

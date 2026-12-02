@@ -318,6 +318,34 @@ namespace my_renderer {
         return packColour(r * light + er, g * light + eg, b * light + eb);
     }
 
+    // ------------------------------------------------------------------ background
+
+    // Optional sky behind the scene: a gradient from `horizon` (at and below eye level)
+    // to `zenith` (straight up), chosen per pixel from the world-space view ray.
+    struct SkyGradient {
+        uint8_t enabled = 0;
+        Vec3 forward;   // view ray through the screen centre
+        Vec3 rayDx;     // ray change per unit of NDC x (right * tan(fov/2) * aspect)
+        Vec3 rayDy;     // ray change per unit of NDC y (up * tan(fov/2))
+        Vec3 horizon;   // RGB in [0, 1]
+        Vec3 zenith;
+    };
+
+    // Background colour of pixel (px, py) on a w x h screen: the sky gradient if enabled,
+    // otherwise the flat colour.
+    RENDERER_HD inline uint32_t backgroundAt(const SkyGradient& sky, uint32_t flat, int px, int py, int w, int h) {
+        if (!sky.enabled) return flat;
+        const float nx = (static_cast<float>(px) + 0.5f) * 2.0f / static_cast<float>(w) - 1.0f;
+        const float ny = 1.0f - (static_cast<float>(py) + 0.5f) * 2.0f / static_cast<float>(h);
+        const Vec3 d = sky.forward + sky.rayDx * nx + sky.rayDy * ny;
+        const float up = d.y / sqrtf(dot(d, d));             // sine of the ray's elevation
+        float t = up * 1.6f;                                   // reach full sky colour well before straight up
+        t = t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
+        return packColour(sky.horizon.x + (sky.zenith.x - sky.horizon.x) * t,
+                          sky.horizon.y + (sky.zenith.y - sky.horizon.y) * t,
+                          sky.horizon.z + (sky.zenith.z - sky.horizon.z) * t);
+    }
+
     // ------------------------------------------------------------------ MSAA
 
     constexpr int kMsaaSamples = 4;

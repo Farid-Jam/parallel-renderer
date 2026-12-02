@@ -171,7 +171,8 @@ namespace my_renderer {
         template <int Samples>
         __global__ void rasterKernel(const ScreenTri* __restrict__ tris, const uint32_t* __restrict__ tileOffsets,
             const uint32_t* __restrict__ tileTris, int tilesX, int tileSize, int width, int height,
-            const TextureView* textures, Vec3 lightDir, uint32_t background, uint32_t* color, float* depthOut) {
+            const TextureView* textures, Vec3 lightDir, uint32_t background, SkyGradient sky,
+            uint32_t* color, float* depthOut) {
             __shared__ ScreenTri batch[kBatch];
 
             const int tile = blockIdx.x;
@@ -184,8 +185,18 @@ namespace my_renderer {
 
             float depth[kMaxPixelsPerSide * kMaxPixelsPerSide * Samples];
             uint32_t colour[kMaxPixelsPerSide * kMaxPixelsPerSide * Samples];
-            #pragma unroll
-            for (int p = 0; p < kMaxPixelsPerSide * kMaxPixelsPerSide * Samples; ++p) { depth[p] = 0.0f; colour[p] = background; }
+            for (int j = 0; j < kMaxPixelsPerSide; ++j) {
+                for (int i = 0; i < kMaxPixelsPerSide; ++i) {
+                    const int px = tileX0 + threadIdx.x + i * kBlockSide;
+                    const int py = tileY0 + threadIdx.y + j * kBlockSide;
+                    const uint32_t bg = (px < width && py < height) ? backgroundAt(sky, background, px, py, width, height)
+                                                                    : background;
+                    for (int s = 0; s < Samples; ++s) {
+                        depth[(j * kMaxPixelsPerSide + i) * Samples + s] = 0.0f;
+                        colour[(j * kMaxPixelsPerSide + i) * Samples + s] = bg;
+                    }
+                }
+            }
 
             const uint32_t begin = tileOffsets[tile];
             const uint32_t end = tileOffsets[tile + 1];
@@ -375,11 +386,11 @@ namespace my_renderer {
                     if (params.msaa == kMsaaSamples)
                         rasterKernel<kMsaaSamples><<<grid.count(), block>>>(tris, offsets, list, grid.tilesX,
                             grid.tileSize, fb.width, fb.height, views, normalize(params.lightDir),
-                            params.background, dColor.data(), dDepth.data());
+                            params.background, params.sky, dColor.data(), dDepth.data());
                     else
                         rasterKernel<1><<<grid.count(), block>>>(tris, offsets, list, grid.tilesX, grid.tileSize,
                             fb.width, fb.height, views, normalize(params.lightDir),
-                            params.background, dColor.data(), dDepth.data());
+                            params.background, params.sky, dColor.data(), dDepth.data());
                     cudaCheck(cudaGetLastError(), "rasterKernel launch");
                 }
 

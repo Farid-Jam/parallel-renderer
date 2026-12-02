@@ -69,7 +69,7 @@ namespace my_renderer {
                         tile_count,
                         thread_count,
                         config.schedule,
-                        [&](int tile) { fb.clearRect(grid.tile(tile), params.background); }
+                        [&](int tile) { clearTile(fb, grid.tile(tile), params); }
                     );
 
                     // transform block of vertices
