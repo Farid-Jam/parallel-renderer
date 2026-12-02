@@ -6,6 +6,7 @@
 // Run with --help for all options.
 
 #include "my_renderer/backend.h"
+#include "my_renderer/camera.h"
 #include "my_renderer/image.h"
 #include "my_renderer/scene.h"
 #include "my_renderer/transformations.h"
@@ -35,6 +36,12 @@ namespace {
         Schedule schedule = Schedule::Dynamic;
         float orbitDegrees = 360.0f;
         float fov = 60.0f;
+        bool fovSet = false;
+        bool inside = false;            // walk-through camera instead of an orbit around the scene
+        bool hasStart = false;
+        Vec3 start = {0.0f, 0.0f, 0.0f};// --inside start position, in the model file's units
+        float yaw = -90.0f;             // --inside starting direction
+        float pitch = 0.0f;
         Shading shading = Shading::Smooth;
         bool textures = true;
         bool mipmaps = true;
@@ -67,8 +74,13 @@ namespace {
             "  --instances N      copies of the mesh on a grid (default 1)\n"
             "  --frames N         measured frames (default 100)\n"
             "  --warmup N         unmeasured warm-up frames (default 5)\n"
-            "  --orbit DEG        camera orbit covered by the measured frames (default 360)\n"
-            "  --fov DEG          vertical field of view (default 60)\n"
+            "  --orbit DEG        degrees the camera turns over the measured frames (default 360)\n"
+            "  --fov DEG          vertical field of view (default 60; 90 with --inside)\n"
+            "  --inside           walk-through camera, as the viewer's --inside: the scene is scaled to a\n"
+            "                     50-unit radius and the camera turns (yaw) in place instead of orbiting\n"
+            "  --start X,Y,Z      --inside camera position in the model file's units (default: scene centre)\n"
+            "  --yaw DEG          --inside starting yaw (default -90)\n"
+            "  --pitch DEG        --inside pitch (default 0)\n"
             "  --shading MODE     flat | smooth (default smooth)\n"
             "  --textures on|off  use material textures (default on)\n"
             "  --mipmaps on|off   trilinear mipmapping (default on)\n"
@@ -101,6 +113,7 @@ namespace {
             if (a == "--help" || a == "-h") { printUsage(argv[0]); std::exit(0); }
             if (a == "--benchmark") { o.benchmark = true; continue; }
             if (a == "--quiet") { o.quiet = true; continue; }
+            if (a == "--inside") { o.inside = true; continue; }
             if (i + 1 >= argc) throw std::invalid_argument("missing value for " + a);
             const char* v = argv[++i];
             if (a == "--backend") o.backend = v;
@@ -122,7 +135,14 @@ namespace {
             else if (a == "--frames") o.frames = parseInt(a, v);
             else if (a == "--warmup") o.warmup = parseInt(a, v);
             else if (a == "--orbit") o.orbitDegrees = std::stof(v);
-            else if (a == "--fov") o.fov = std::stof(v);
+            else if (a == "--fov") { o.fov = std::stof(v); o.fovSet = true; }
+            else if (a == "--start") {
+                if (std::sscanf(v, "%f,%f,%f", &o.start.x, &o.start.y, &o.start.z) != 3)
+                    throw std::invalid_argument("--start expects X,Y,Z");
+                o.hasStart = true;
+            }
+            else if (a == "--yaw") o.yaw = std::stof(v);
+            else if (a == "--pitch") o.pitch = std::stof(v);
             else if (a == "--csv") o.csv = v;
             else if (a == "--dump") o.dump = v;
             else if (a == "--label") o.label = v;
@@ -155,10 +175,38 @@ namespace {
         if (o.tileSize <= 0) throw std::invalid_argument("--tile-size must be > 0");
         if (o.threads < 0) throw std::invalid_argument("--threads must be >= 0");
         if (o.threads == 0) o.threads = std::max(1u, std::thread::hardware_concurrency());
+        if (o.inside && !o.fovSet) o.fov = 90.0f;   // matches the viewer
         return o;
     }
 
     // Camera on a circle around the scene, slightly above it, framing the bounding sphere.
+    // Walk-through camera, placed exactly as the viewer's --inside: the scene is scaled to a
+    // 50-unit radius and the camera turns by angleDeg from its starting yaw.
+    FrameParams insideCamera(const Scene& scene, float angleDeg, const Options& o) {
+        constexpr float kWorldScale = 50.0f;
+        Camera cam;
+        cam.nearPlane = 0.05f;
+        cam.farPlane = 250.0f;
+        cam.fov = o.fov;
+        cam.aspectRatio = static_cast<float>(o.width) / o.height;
+        cam.pos = o.hasStart ? (o.start - scene.modelCenter) * (scene.modelScale * kWorldScale)
+                             : scene.center * kWorldScale;
+        cam.yaw = o.yaw + angleDeg;
+        cam.pitch = o.pitch;
+        cam.updateCameraVectors();
+
+        FrameParams p;
+        p.nearPlane = cam.nearPlane;
+        p.farPlane = cam.farPlane;
+        p.setTransforms(scale(kWorldScale, kWorldScale, kWorldScale), cam.getViewMatrix(),
+            project(cam.fov, cam.farPlane, cam.nearPlane, cam.aspectRatio));
+        p.shading = o.shading;
+        p.textures = o.textures;
+        p.mipmaps = o.mipmaps;
+        p.msaa = o.msaa;
+        return p;
+    }
+
     FrameParams orbitCamera(const Scene& scene, float angleDeg, const Options& o) {
         const float fovRad = toRadians(o.fov);
         const float dist = scene.radius / std::sin(fovRad * 0.5f) * 1.05f;
@@ -215,9 +263,9 @@ static void runBenchmark(const Options& o) {
     // Scheduling only applies to the multithreaded CPU backends.
     const bool scheduled = backend->name() == "pthreads" || backend->name() == "omp";
     const std::string schedule = scheduled ? scheduleName(o.schedule) : "-";
-    if (!o.quiet) std::printf("backend=%s threads=%d schedule=%s res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s mipmaps=%s msaa=%d frames=%d (+%d warmup)\n",
+    if (!o.quiet) std::printf("backend=%s threads=%d schedule=%s res=%dx%d scene=%s camera=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s mipmaps=%s msaa=%d frames=%d (+%d warmup)\n",
         backend->name().c_str(), backend->threads(), schedule.c_str(), o.width, o.height, scene.description.c_str(),
-        numTris, scene.mesh.vertices.size(), o.tileSize, shadingName(o.shading), o.textures ? "on" : "off",
+        o.inside ? "inside" : "orbit", numTris, scene.mesh.vertices.size(), o.tileSize, shadingName(o.shading), o.textures ? "on" : "off",
         o.mipmaps ? "on" : "off", o.msaa, o.frames, o.warmup);
 
     Framebuffer fb(o.width, o.height);
@@ -226,7 +274,7 @@ static void runBenchmark(const Options& o) {
     for (int f = -o.warmup; f < o.frames; ++f) {
         float angle = f < 0 ? 0.0f : o.orbitDegrees * f / o.frames;
         FrameStats st;
-        backend->render(scene.mesh, orbitCamera(scene, angle, o), fb, st);
+        backend->render(scene.mesh, o.inside ? insideCamera(scene, angle, o) : orbitCamera(scene, angle, o), fb, st);
         if (f >= 0) samples.push_back(st);
     }
 
@@ -263,12 +311,12 @@ static void runBenchmark(const Options& o) {
         std::ofstream out(o.csv, std::ios::app);
         if (!out) throw std::runtime_error("could not open " + o.csv);
         if (!has_content) {
-            out << "label,backend,threads,schedule,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,mipmaps,msaa,frames,warmup,"
+            out << "label,backend,threads,schedule,width,height,scene,camera,triangles,visible_triangles,tile_size,shading,textures,mipmaps,msaa,frames,warmup,"
                     "total_median_ms,total_mean_ms,total_min_ms,total_max_ms,total_stddev_ms,"
                     "clear_ms,transform_ms,setup_ms,bin_ms,raster_ms,transfer_ms\n";
         }
         out << csvEscape(o.label) << ',' << backend->name() << ',' << backend->threads() << ',' << schedule << ','
-            << o.width << ',' << o.height << ',' << csvEscape(scene.description) << ',' << numTris << ','
+            << o.width << ',' << o.height << ',' << csvEscape(scene.description) << ',' << (o.inside ? "inside" : "orbit") << ',' << numTris << ','
             << visibleMed << ',' << o.tileSize << ',' << shadingName(o.shading) << ','
             << (o.textures ? "on" : "off") << ',' << (o.mipmaps ? "on" : "off") << ',' << o.msaa << ',' << o.frames << ',' << o.warmup << ','
             << med << ',' << mean << ',' << mn << ',' << mx << ',' << stddev << ','
