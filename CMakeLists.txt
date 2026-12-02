@@ -40,6 +40,9 @@ add_library(renderer_core STATIC
     src/backends/sequential.cpp
 )
 target_include_directories(renderer_core PUBLIC include)
+if(MSVC)
+    target_compile_definitions(renderer_core PUBLIC _USE_MATH_DEFINES)
+endif()
 
 # POSIX threads backend
 set(THREADS_PREFER_PTHREAD_FLAG ON)
@@ -51,6 +54,14 @@ if(CMAKE_USE_PTHREADS_INIT)
 endif()
 target_include_directories(renderer_core SYSTEM PRIVATE third_party/stb)
 target_compile_definitions(renderer_core PUBLIC RENDERER_ASSETS_DIR="${CMAKE_SOURCE_DIR}/assets")
+# OpenMP backend
+option(ENABLE_OPENMP "Build the OpenMP backend" OFF)
+if(ENABLE_OPENMP)
+    find_package(OpenMP REQUIRED COMPONENTS CXX)
+    target_sources(renderer_core PRIVATE src/backends/openmp.cpp)
+    target_compile_definitions(renderer_core PRIVATE RENDERER_HAS_OPENMP)
+    target_link_libraries(renderer_core PRIVATE OpenMP::OpenMP_CXX)
+endif()
 
 # ---- Headless benchmark ----
 add_executable(bench src/bench_main.cpp)
