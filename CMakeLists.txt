@@ -82,6 +82,9 @@ if(ENABLE_CUDA)
     # CUDA backend (step 1: rasterization on the GPU)
     find_package(CUDAToolkit REQUIRED)
     target_sources(renderer_core PRIVATE src/backends/cuda.cu)
+    # renderer_core was created before CMAKE_CUDA_ARCHITECTURES was set above, so it
+    # didn't inherit the value; set it explicitly.
+    set_target_properties(renderer_core PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
     target_compile_definitions(renderer_core PRIVATE RENDERER_HAS_CUDA)
     target_compile_options(renderer_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
     target_link_libraries(renderer_core PUBLIC CUDA::cudart)
