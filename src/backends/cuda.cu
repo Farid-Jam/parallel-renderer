@@ -166,6 +166,9 @@ namespace my_renderer {
             }
         }
 
+        // Samples = 1: one depth/colour per pixel. Samples = 4: 4x MSAA via the shared
+        // msaaPixel(), resolved here before writing, so only the final image leaves the GPU.
+        template <int Samples>
         __global__ void rasterKernel(const ScreenTri* __restrict__ tris, const uint32_t* __restrict__ tileOffsets,
             const uint32_t* __restrict__ tileTris, int tilesX, int tileSize, int width, int height,
             const TextureView* textures, Vec3 lightDir, uint32_t background, uint32_t* color, float* depthOut) {
@@ -179,10 +182,10 @@ namespace my_renderer {
             const int tid = threadIdx.y * kBlockSide + threadIdx.x;
             const int perSide = (tileSize + kBlockSide - 1) / kBlockSide;
 
-            float depth[kMaxPixelsPerSide * kMaxPixelsPerSide];
-            uint32_t colour[kMaxPixelsPerSide * kMaxPixelsPerSide];
+            float depth[kMaxPixelsPerSide * kMaxPixelsPerSide * Samples];
+            uint32_t colour[kMaxPixelsPerSide * kMaxPixelsPerSide * Samples];
             #pragma unroll
-            for (int p = 0; p < kMaxPixelsPerSide * kMaxPixelsPerSide; ++p) { depth[p] = 0.0f; colour[p] = background; }
+            for (int p = 0; p < kMaxPixelsPerSide * kMaxPixelsPerSide * Samples; ++p) { depth[p] = 0.0f; colour[p] = background; }
 
             const uint32_t begin = tileOffsets[tile];
             const uint32_t end = tileOffsets[tile + 1];
@@ -198,6 +201,8 @@ namespace my_renderer {
                     const int64_t bias0 = fillBias(X1, Y1, X2, Y2);
                     const int64_t bias1 = fillBias(X2, Y2, X0, Y0);
                     const int64_t bias2 = fillBias(X0, Y0, X1, Y1);
+                    EdgeSetup es;
+                    if (Samples > 1) es = edgeSetup(t);
 
                     for (int j = 0; j < perSide; ++j) {
                         const int py = tileY0 + threadIdx.y + j * kBlockSide;
@@ -210,6 +215,11 @@ namespace my_renderer {
                             const int64_t e0 = edgeFunction(X1, Y1, X2, Y2, cx, cy);
                             const int64_t e1 = edgeFunction(X2, Y2, X0, Y0, cx, cy);
                             const int64_t e2 = edgeFunction(X0, Y0, X1, Y1, cx, cy);
+                            if (Samples > 1) {
+                                const int p = (j * kMaxPixelsPerSide + i) * Samples;
+                                msaaPixel(t, es, e0, e1, e2, textures, lightDir, depth + p, colour + p);
+                                continue;
+                            }
                             if (((e0 + bias0) | (e1 + bias1) | (e2 + bias2)) < 0) continue;
 
                             // Same expressions as the CPU rasterizer.
@@ -236,8 +246,14 @@ namespace my_renderer {
                     const int px = tileX0 + threadIdx.x + i * kBlockSide;
                     if (px >= tileX1) continue;
                     const size_t index = static_cast<size_t>(py) * width + px;
-                    color[index] = colour[j * kMaxPixelsPerSide + i];
-                    depthOut[index] = depth[j * kMaxPixelsPerSide + i];
+                    const int p = (j * kMaxPixelsPerSide + i) * Samples;
+                    if (Samples > 1) {
+                        color[index] = resolveColour(colour + p);
+                        depthOut[index] = resolveDepth(depth + p);
+                    } else {
+                        color[index] = colour[p];
+                        depthOut[index] = depth[p];
+                    }
                 }
             }
         }
@@ -315,7 +331,8 @@ namespace my_renderer {
                 const uint32_t* textureKey = nullptr;
                 size_t textureCount = 0;
                 std::vector<uint32_t*> dTexels;
-                DeviceBuffer<TextureView> dTextureViews;
+                DeviceBuffer<TextureView> dTextureViews;        // with mipmap levels
+                DeviceBuffer<TextureView> dTextureViewsNoMips;  // same textures, level 0 only (--mipmaps off)
 
                 void record(Event e) { cudaCheck(cudaEventRecord(events[e]), "cudaEventRecord"); }
 
@@ -354,9 +371,15 @@ namespace my_renderer {
                     dColor.reserve(numPixels);
                     dDepth.reserve(numPixels);
                     dim3 block(kBlockSide, kBlockSide);
-                    rasterKernel<<<grid.count(), block>>>(tris, offsets, list, grid.tilesX, grid.tileSize,
-                        fb.width, fb.height, dTextureViews.data(), normalize(params.lightDir),
-                        params.background, dColor.data(), dDepth.data());
+                    const TextureView* views = params.mipmaps ? dTextureViews.data() : dTextureViewsNoMips.data();
+                    if (params.msaa == kMsaaSamples)
+                        rasterKernel<kMsaaSamples><<<grid.count(), block>>>(tris, offsets, list, grid.tilesX,
+                            grid.tileSize, fb.width, fb.height, views, normalize(params.lightDir),
+                            params.background, dColor.data(), dDepth.data());
+                    else
+                        rasterKernel<1><<<grid.count(), block>>>(tris, offsets, list, grid.tilesX, grid.tileSize,
+                            fb.width, fb.height, views, normalize(params.lightDir),
+                            params.background, dColor.data(), dDepth.data());
                     cudaCheck(cudaGetLastError(), "rasterKernel launch");
                 }
 
@@ -581,9 +604,14 @@ namespace my_renderer {
                         views.push_back(view);
                     }
                     dTextureViews.reserve(views.size());
-                    if (!views.empty())
+                    dTextureViewsNoMips.reserve(views.size());
+                    if (!views.empty()) {
                         cudaCheck(cudaMemcpy(dTextureViews.data(), views.data(), views.size() * sizeof(TextureView),
                             cudaMemcpyHostToDevice), "upload texture views");
+                        for (auto& v : views) v.levelCount = 1;
+                        cudaCheck(cudaMemcpy(dTextureViewsNoMips.data(), views.data(), views.size() * sizeof(TextureView),
+                            cudaMemcpyHostToDevice), "upload texture views");
+                    }
                     textureMesh = &mesh;
                     textureKey = key;
                     textureCount = mesh.textures.size();

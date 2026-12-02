@@ -1,7 +1,7 @@
 // Interactive viewer. WASD / Space / Shift to move, mouse to look, Esc to quit.
 //
 //   ./rasterizer [--backend NAME] [--threads N] [--tile-size N] [--schedule static|dynamic] [--model PATH]
-//                [--shading flat|smooth] [--textures on|off] [--inside]
+//                [--shading flat|smooth] [--textures on|off] [--msaa 1|4] [--mipmaps on|off] [--inside]
 //
 // --inside   for scenes you walk through (e.g. Bistro): scales the scene to a 50-unit
 //            radius and starts the camera at its centre instead of in front of it.
@@ -27,6 +27,8 @@ int main(int argc, char** argv) {
     my_renderer::Shading shading = my_renderer::Shading::Smooth;
     bool textures = true;
     bool inside = false;
+    int msaa = 1;
+    bool mipmaps = true;
     cfg.threads = std::max(1u, std::thread::hardware_concurrency());
 
     try {
@@ -50,6 +52,16 @@ int main(int argc, char** argv) {
                 if (m == "flat") shading = my_renderer::Shading::Flat;
                 else if (m == "smooth") shading = my_renderer::Shading::Smooth;
                 else throw std::invalid_argument("--shading expects flat or smooth");
+            }
+            else if (a == "--msaa") {
+                msaa = std::stoi(argv[++i]);
+                if (msaa != 1 && msaa != 4) throw std::invalid_argument("--msaa expects 1 or 4");
+            }
+            else if (a == "--mipmaps") {
+                std::string m = argv[++i];
+                if (m == "on") mipmaps = true;
+                else if (m == "off") mipmaps = false;
+                else throw std::invalid_argument("--mipmaps expects on or off");
             }
             else if (a == "--textures") {
                 std::string m = argv[++i];
@@ -82,7 +94,7 @@ int main(int argc, char** argv) {
         }
 
         my_renderer::Renderer app(WINDOW_W, WINDOW_H, mesh, my_renderer::makeBackend(backendName, cfg),
-            model, camera, shading, textures);
+            model, camera, shading, textures, msaa, mipmaps);
         app.run();
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;

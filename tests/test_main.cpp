@@ -447,7 +447,13 @@ TEST(parallel_backends_match_sequential_with_material_features) {
         for (uint32_t i : part->indices) m.indices.push_back(base + i);
     }
     m.textures.push_back(solidTexture({0xFF000000u, 0xFFFFFFFFu, 0xFF404040u, 0xFFC0C0C0u}, 2, 2));
-    m.textures.push_back(solidTexture({0xFF20FF80u, 0xFF8020FFu}, 2, 1));
+    {
+        // 16x16 coloured checker, mipmapped and minified by the quads' UV range.
+        std::vector<uint32_t> texels(256);
+        for (int i = 0; i < 256; ++i) texels[i] = ((i / 16 + i) % 2) ? 0xFF20FF80u : 0xFF8020FFu;
+        m.textures.push_back(solidTexture(texels, 16, 16));
+        m.textures.back().buildMipmaps();
+    }
     Material cut;
     cut.alphaTexture = 0;
     cut.texture = 1;
@@ -459,10 +465,14 @@ TEST(parallel_backends_match_sequential_with_material_features) {
     m.materials = {Material{}, cut, glow};
     m.triangleMaterials = {1, 2, 1, 1};
 
-    for (Shading mode : {Shading::Flat, Shading::Smooth}) {
+    for (Shading mode : {Shading::Flat, Shading::Smooth})
+    for (int msaa : {1, 4})
+    for (bool mipmaps : {true, false}) {
         FrameParams p = orthoParams();
         p.shading = mode;
         p.background = 0xFF336699u;
+        p.msaa = msaa;
+        p.mipmaps = mipmaps;
         Framebuffer ref = render(m, p);
         CHECK(countCovered(ref) > 500);
         for (const std::string& name : availableBackends()) {
@@ -475,10 +485,105 @@ TEST(parallel_backends_match_sequential_with_material_features) {
             FrameStats stats;
             backend->render(m, p, fb, stats);
             if (fb.color != ref.color || fb.depth != ref.depth) {
-                std::fprintf(stderr, "  %s differs from seq with material features\n", name.c_str());
+                std::fprintf(stderr, "  %s differs from seq with material features (msaa %d, mipmaps %d)\n",
+                    name.c_str(), msaa, static_cast<int>(mipmaps));
                 ++g_failures;
             }
         }
+    }
+}
+
+// ---------------------------------------------------------------- mipmaps & MSAA
+
+TEST(mipmap_chain_is_box_filtered_down_to_1x1) {
+    Texture t = solidTexture({0xFF000000u, 0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u}, 2, 2);
+    t.buildMipmaps();
+    CHECK(t.levels.size() == 2);
+    CHECK(t.texels.size() == 5);
+    if (t.levels.size() == 2) {
+        CHECK(t.levels[1].width == 1 && t.levels[1].height == 1 && t.levels[1].offset == 4);
+        // Each channel: (0 + 0 + 0 + 255 + 2) / 4 = 64.
+        CHECK(t.texels[4] == 0xFF404040u);
+    }
+    Texture odd = solidTexture(std::vector<uint32_t>(5 * 3, 0xFF808080u), 5, 3);
+    odd.buildMipmaps();
+    CHECK(odd.levels.size() == 3);   // 5x3 -> 2x1 -> 1x1
+    CHECK(odd.texels.back() == 0xFF808080u);
+}
+
+TEST(log2_approximation_is_accurate) {
+    for (float x : {1.0f, 2.0f, 1024.0f, 0.25f}) CHECK_NEAR(log2Approx(x), std::log2(x), 1e-6);
+    for (float x : {1.3f, 3.7f, 10.0f, 1000.0f, 12345.6f}) CHECK_NEAR(log2Approx(x), std::log2(x), 0.01);
+}
+
+TEST(mipmaps_remove_aliasing_on_minified_textures) {
+    // 64x64 one-texel black/white checker repeated 16 times across the quad: ~20 texels
+    // per pixel. Without mipmaps, pixels hit individual black or white texels; with
+    // mipmaps they average to mid-grey.
+    std::vector<uint32_t> texels(64 * 64);
+    for (int i = 0; i < 64 * 64; ++i) texels[i] = ((i / 64 + i) % 2) ? 0xFFFFFFFFu : 0xFF000000u;
+    // Non-integer texels per pixel, so unfiltered samples land at varying texel phases.
+    MeshData m = quadMesh(0.0f, 13.37f);
+    for (auto& v : m.vertices) v.texCoord.y = v.position.y * 7.31f;
+    m.textures.push_back(solidTexture(texels, 64, 64));
+    m.textures.back().buildMipmaps();
+    m.materials[0].texture = 0;
+    FrameParams p = orthoParams();
+    p.lightDir = {0.0f, 0.0f, 1.0f};   // fully lit: colour = texture
+    double deviation[2] = {0, 0};
+    for (int mip = 0; mip < 2; ++mip) {
+        p.mipmaps = mip == 1;
+        Framebuffer fb = render(m, p);
+        int n = 0;
+        for (int y = 16; y < 48; ++y)
+            for (int x = 16; x < 48; ++x, ++n) deviation[mip] += std::fabs(((fb.color[y * W + x] >> 8) & 0xFF) - 127.5);
+        deviation[mip] /= n;
+    }
+    CHECK(deviation[0] > 20.0);   // aliased: scattered dark and light pixels (measured ~32)
+    CHECK(deviation[1] < 5.0);    // filtered: close to grey (measured ~0.5)
+}
+
+TEST(msaa_smooths_edges_and_keeps_interiors) {
+    // Triangle with a long diagonal edge.
+    auto mesh = triangleMesh({{ndcX(8.3f), ndcY(56.1f), 0}, {ndcX(57.6f), ndcY(56.1f), 0}, {ndcX(57.6f), ndcY(7.4f), 0}});
+    FrameParams p = orthoParams();
+    p.background = 0xFF000000u;
+    Framebuffer one = render(mesh, p);
+    p.msaa = 4;
+    Framebuffer four = render(mesh, p);
+    const uint32_t full = one.color[50 * W + 55];
+    int partial = 0, interiorSame = 0, interior = 0;
+    for (int i = 0; i < W * H; ++i) {
+        uint32_t c = four.color[i];
+        if (c != full && c != 0xFF000000u) ++partial;            // blended edge pixel
+        if (one.color[i] == full && one.color[i - (i % W > 0)] == full && one.color[i + (i % W < W - 1)] == full
+            && i > W && i < W * (H - 1) && one.color[i - W] == full && one.color[i + W] == full) {
+            ++interior;
+            interiorSame += c == full;
+        }
+    }
+    CHECK(partial > 30);                 // the diagonal edge is anti-aliased
+    CHECK(interior > 500 && interiorSame == interior);
+    CHECK(four.color[0] == 0xFF000000u); // uncovered stays background
+}
+
+TEST(msaa_images_are_identical_across_tile_sizes) {
+    SceneSpec spec;
+    spec.sphereTriangles = 20000;
+    spec.instances = 4;
+    Scene scene = buildScene(spec);
+    FrameParams p;
+    float dist = scene.radius * 2.2f;
+    p.nearPlane = 0.05f;
+    p.farPlane = dist + 2.0f * scene.radius;
+    p.msaa = 4;
+    p.setTransforms(identity(), lookAt(scene.center + Vec3{0.3f * dist, 0.4f * dist, dist}, scene.center, {0, 1, 0}),
+        project(60.0f, p.farPlane, p.nearPlane, 320.0f / 200.0f));
+    Framebuffer ref = render(scene.mesh, p, 320, 200, 64);
+    for (int ts : {7, 16}) {
+        Framebuffer other = render(scene.mesh, p, 320, 200, ts);
+        CHECK(other.color == ref.color);
+        CHECK(other.depth == ref.depth);
     }
 }
 
@@ -549,9 +654,11 @@ TEST(parallel_backends_match_sequential_when_clipping) {
         triangleMesh({{-1000, -1000, -1}, {3000, -1000, -1}, {-1000, 3000, -1},
                       {-2, -2, 3}, {2, -2, -4}, {0, 3, -4}}),
     };
-    for (size_t m = 0; m < meshes.size(); ++m) {
+    for (size_t m = 0; m < meshes.size(); ++m)
+    for (int msaa : {1, 4}) {
         FrameParams p = perspectiveParams(lookAt({0.3f, 0.2f, 0.0f}, {0.0f, -0.5f, -5.0f}, {0, 1, 0}));
         p.shading = Shading::Smooth;
+        p.msaa = msaa;
         Framebuffer ref = render(meshes[m], p);
         CHECK(countCovered(ref) > 0);
         for (const std::string& name : availableBackends()) {
@@ -564,7 +671,7 @@ TEST(parallel_backends_match_sequential_when_clipping) {
             FrameStats stats;
             backend->render(meshes[m], p, fb, stats);
             if (fb.color != ref.color || fb.depth != ref.depth) {
-                std::fprintf(stderr, "  %s differs from seq on clipping mesh %zu\n", name.c_str(), m);
+                std::fprintf(stderr, "  %s differs from seq on clipping mesh %zu (msaa %d)\n", name.c_str(), m, msaa);
                 ++g_failures;
             }
         }

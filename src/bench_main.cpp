@@ -37,6 +37,8 @@ namespace {
         float fov = 60.0f;
         Shading shading = Shading::Smooth;
         bool textures = true;
+        bool mipmaps = true;
+        int msaa = 1;
         std::string csv;
         std::string dump;
         std::string label;
@@ -69,6 +71,8 @@ namespace {
             "  --fov DEG          vertical field of view (default 60)\n"
             "  --shading MODE     flat | smooth (default smooth)\n"
             "  --textures on|off  use material textures (default on)\n"
+            "  --mipmaps on|off   trilinear mipmapping (default on)\n"
+            "  --msaa N           anti-aliasing samples per pixel: 1 or 4 (default 1)\n"
             "\n"
             "Output\n"
             "  --csv FILE         append a summary row to FILE (header written if new)\n"
@@ -128,6 +132,16 @@ namespace {
                 else if (m == "smooth") o.shading = Shading::Smooth;
                 else throw std::invalid_argument("--shading expects flat or smooth");
             }
+            else if (a == "--mipmaps") {
+                std::string m = v;
+                if (m == "on") o.mipmaps = true;
+                else if (m == "off") o.mipmaps = false;
+                else throw std::invalid_argument("--mipmaps expects on or off");
+            }
+            else if (a == "--msaa") {
+                o.msaa = parseInt(a, v);
+                if (o.msaa != 1 && o.msaa != 4) throw std::invalid_argument("--msaa expects 1 or 4");
+            }
             else if (a == "--textures") {
                 std::string m = v;
                 if (m == "on") o.textures = true;
@@ -159,6 +173,8 @@ namespace {
         p.setTransforms(identity(), view, proj);
         p.shading = o.shading;
         p.textures = o.textures;
+        p.mipmaps = o.mipmaps;
+        p.msaa = o.msaa;
         return p;
     }
 
@@ -199,10 +215,10 @@ static void runBenchmark(const Options& o) {
     // Scheduling only applies to the multithreaded CPU backends.
     const bool scheduled = backend->name() == "pthreads" || backend->name() == "omp";
     const std::string schedule = scheduled ? scheduleName(o.schedule) : "-";
-    if (!o.quiet) std::printf("backend=%s threads=%d schedule=%s res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s frames=%d (+%d warmup)\n",
+    if (!o.quiet) std::printf("backend=%s threads=%d schedule=%s res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s mipmaps=%s msaa=%d frames=%d (+%d warmup)\n",
         backend->name().c_str(), backend->threads(), schedule.c_str(), o.width, o.height, scene.description.c_str(),
         numTris, scene.mesh.vertices.size(), o.tileSize, shadingName(o.shading), o.textures ? "on" : "off",
-        o.frames, o.warmup);
+        o.mipmaps ? "on" : "off", o.msaa, o.frames, o.warmup);
 
     Framebuffer fb(o.width, o.height);
     std::vector<FrameStats> samples;
@@ -247,14 +263,14 @@ static void runBenchmark(const Options& o) {
         std::ofstream out(o.csv, std::ios::app);
         if (!out) throw std::runtime_error("could not open " + o.csv);
         if (!has_content) {
-            out << "label,backend,threads,schedule,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,frames,warmup,"
+            out << "label,backend,threads,schedule,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,mipmaps,msaa,frames,warmup,"
                     "total_median_ms,total_mean_ms,total_min_ms,total_max_ms,total_stddev_ms,"
                     "clear_ms,transform_ms,setup_ms,bin_ms,raster_ms,transfer_ms\n";
         }
         out << csvEscape(o.label) << ',' << backend->name() << ',' << backend->threads() << ',' << schedule << ','
             << o.width << ',' << o.height << ',' << csvEscape(scene.description) << ',' << numTris << ','
             << visibleMed << ',' << o.tileSize << ',' << shadingName(o.shading) << ','
-            << (o.textures ? "on" : "off") << ',' << o.frames << ',' << o.warmup << ','
+            << (o.textures ? "on" : "off") << ',' << (o.mipmaps ? "on" : "off") << ',' << o.msaa << ',' << o.frames << ',' << o.warmup << ','
             << med << ',' << mean << ',' << mn << ',' << mx << ',' << stddev << ','
             << clearMed << ',' << xformMed << ',' << setupMed << ',' << binMed << ',' << rasterMed << ','
             << transferMed << '\n';

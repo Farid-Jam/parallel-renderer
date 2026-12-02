@@ -7,9 +7,10 @@
 
 namespace my_renderer {
     Renderer::Renderer(int w, int h, std::shared_ptr<const MeshData> meshData, std::unique_ptr<Backend> be,
-        const Mat4& modelMatrix, const Camera& startCamera, Shading shadingMode, bool useTextures)
+        const Mat4& modelMatrix, const Camera& startCamera, Shading shadingMode, bool useTextures,
+        int msaaSamples, bool useMipmaps)
         : mesh(std::move(meshData)), backend(std::move(be)), framebuffer(w, h), width(w), height(h),
-          shading(shadingMode), textures(useTextures) {
+          shading(shadingMode), textures(useTextures), msaa(msaaSamples), mipmaps(useMipmaps) {
         if (SDL_Init(SDL_INIT_VIDEO) < 0) throw std::runtime_error(SDL_GetError());
 
         window = SDL_CreateWindow("Software Rasterizer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
@@ -57,6 +58,8 @@ namespace my_renderer {
                     case SDLK_ESCAPE: running = false; break;
                     case SDLK_EQUALS: case SDLK_KP_PLUS: camera.speed *= 2.0f; break;   // faster
                     case SDLK_MINUS: case SDLK_KP_MINUS: camera.speed *= 0.5f; break;   // slower
+                    case SDLK_m: msaa = msaa == 1 ? 4 : 1; break;                       // anti-aliasing
+                    case SDLK_n: mipmaps = !mipmaps; break;                              // mipmapping
                     default: break;
                 }
             }
@@ -100,6 +103,8 @@ namespace my_renderer {
         params.shading = shading;
         params.textures = textures;
         params.background = 0xFF96B9DCu;   // sky blue
+        params.msaa = msaa;
+        params.mipmaps = mipmaps;
 
         FrameStats stats;
         backend->render(*mesh, params, framebuffer, stats);
@@ -108,9 +113,11 @@ namespace my_renderer {
         ++accumulatedFrames;
         uint64_t now = SDL_GetPerformanceCounter();
         if (now - lastTitleUpdate > SDL_GetPerformanceFrequency() / 2) {
-            char title[160];
-            std::snprintf(title, sizeof(title), "Software Rasterizer - %s x%d - %.2f ms/frame - speed %g (=/-)",
-                backend->name().c_str(), backend->threads(), accumulatedMs / accumulatedFrames, camera.speed);
+            char title[256];
+            std::snprintf(title, sizeof(title),
+                "Software Rasterizer - %s x%d - %.2f ms/frame - MSAA %dx (M) - mipmaps %s (N) - speed %g (=/-)",
+                backend->name().c_str(), backend->threads(), accumulatedMs / accumulatedFrames, msaa,
+                mipmaps ? "on" : "off", camera.speed);
             SDL_SetWindowTitle(window, title);
             accumulatedMs = 0.0;
             accumulatedFrames = 0;

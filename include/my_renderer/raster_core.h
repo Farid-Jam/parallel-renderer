@@ -73,49 +73,114 @@ namespace my_renderer {
         uint8_t smooth;         // 1 for per-pixel lighting
     };
 
-    // Non-owning view of a texture (0xAARRGGBB, row 0 = top), usable on host and device.
+    // Deterministic log2 for mip level selection: exact exponent (frexpf) plus a
+    // quadratic fit of log2 on the mantissa (error < 0.005). Built from IEEE basic
+    // operations only, so host and device agree bit for bit (library log2f doesn't).
+    RENDERER_HD inline float log2Approx(float x) {
+        int e = 0;
+        float m = frexpf(x, &e);          // x = m * 2^e, m in [0.5, 1)
+        float t = 2.0f * m - 1.0f;        // x = (1 + t) * 2^(e - 1), t in [0, 1)
+        return static_cast<float>(e - 1) + t + 0.346607f * t * (1.0f - t);
+    }
+
+    // Non-owning view of a texture (0xAARRGGBB, row 0 = top) and its mipmap chain,
+    // usable on host and device. Level 0 is (width, height, texels); level k > 0 starts
+    // at texels + levelOffset[k] with size levelWidth[k] x levelHeight[k].
     struct TextureView {
+        static constexpr int kMaxLevels = 16;
+
         int width = 0;
         int height = 0;
         const uint32_t* texels = nullptr;
-        uint8_t hasAlpha = 0;   // image has an alpha channel (used as the cut-out mask)
+        uint8_t hasAlpha = 0;       // image has an alpha channel (used as the cut-out mask)
+        int levelCount = 1;         // 1 = no mipmaps
+        int levelWidth[kMaxLevels];
+        int levelHeight[kMaxLevels];
+        uint32_t levelOffset[kMaxLevels];
 
-        // Bilinear sample with repeat wrapping. v = 0 is the bottom of the image, as in OBJ.
-        RENDERER_HD Vec3 sample(float u, float v) const {
-            if (!isfinite(u) || !isfinite(v)) u = v = 0.0f;
-            float x = (u - floorf(u)) * width - 0.5f;
-            float y = (1.0f - (v - floorf(v))) * height - 0.5f;
-            float fx0 = floorf(x), fy0 = floorf(y);
-            float fx = x - fx0, fy = y - fy0;
-            int x0 = wrap(static_cast<int>(fx0), width), x1 = wrap(x0 + 1, width);
-            int y0 = wrap(static_cast<int>(fy0), height), y1 = wrap(y0 + 1, height);
-            uint32_t c00 = texels[static_cast<size_t>(y0) * width + x0];
-            uint32_t c10 = texels[static_cast<size_t>(y0) * width + x1];
-            uint32_t c01 = texels[static_cast<size_t>(y1) * width + x0];
-            uint32_t c11 = texels[static_cast<size_t>(y1) * width + x1];
-            return {channel(c00, c10, c01, c11, 16, fx, fy),
-                    channel(c00, c10, c01, c11, 8, fx, fy),
-                    channel(c00, c10, c01, c11, 0, fx, fy)};
+        // Bilinear sample of level 0 with repeat wrapping. v = 0 is the bottom of the image, as in OBJ.
+        RENDERER_HD Vec3 sample(float u, float v) const { return bilinear(texels, width, height, u, v); }
+
+        // Trilinear sample: blends the two mip levels around `lod` (0 = full resolution).
+        RENDERER_HD Vec3 sampleLod(float u, float v, float lod) const {
+            if (levelCount <= 1 || !(lod > 0.0f)) return sample(u, v);
+            int l0; float f;
+            splitLod(lod, l0, f);
+            Vec3 a = level(l0, u, v);
+            if (f == 0.0f) return a;
+            Vec3 b = level(l0 + 1, u, v);
+            return {a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f};
         }
 
         // Cut-out mask value in [0, 1]: the alpha channel if the image has one, else red
-        // (greyscale masks such as the Bistro's *_mask.png). Same filtering as sample().
+        // (greyscale masks such as the Bistro's *_mask.png).
         RENDERER_HD float sampleMask(float u, float v) const {
-            if (!isfinite(u) || !isfinite(v)) u = v = 0.0f;
-            float x = (u - floorf(u)) * width - 0.5f;
-            float y = (1.0f - (v - floorf(v))) * height - 0.5f;
-            float fx0 = floorf(x), fy0 = floorf(y);
-            float fx = x - fx0, fy = y - fy0;
-            int x0 = wrap(static_cast<int>(fx0), width), x1 = wrap(x0 + 1, width);
-            int y0 = wrap(static_cast<int>(fy0), height), y1 = wrap(y0 + 1, height);
-            uint32_t c00 = texels[static_cast<size_t>(y0) * width + x0];
-            uint32_t c10 = texels[static_cast<size_t>(y0) * width + x1];
-            uint32_t c01 = texels[static_cast<size_t>(y1) * width + x0];
-            uint32_t c11 = texels[static_cast<size_t>(y1) * width + x1];
-            return channel(c00, c10, c01, c11, hasAlpha ? 24 : 16, fx, fy);
+            return bilinearChannel(texels, width, height, u, v, maskShift());
+        }
+
+        RENDERER_HD float sampleMaskLod(float u, float v, float lod) const {
+            if (levelCount <= 1 || !(lod > 0.0f)) return sampleMask(u, v);
+            int l0; float f;
+            splitLod(lod, l0, f);
+            float a = levelMask(l0, u, v);
+            if (f == 0.0f) return a;
+            float b = levelMask(l0 + 1, u, v);
+            return a + (b - a) * f;
         }
 
         private:
+            RENDERER_HD int maskShift() const { return hasAlpha ? 24 : 16; }
+
+            // Integer level and blend fraction, clamped to the chain.
+            RENDERER_HD void splitLod(float lod, int& l0, float& f) const {
+                const float maxLod = static_cast<float>(levelCount - 1);
+                if (lod >= maxLod) { l0 = levelCount - 1; f = 0.0f; return; }
+                float fl = floorf(lod);
+                l0 = static_cast<int>(fl);
+                f = lod - fl;
+            }
+
+            RENDERER_HD Vec3 level(int k, float u, float v) const {
+                if (k == 0) return sample(u, v);
+                return bilinear(texels + levelOffset[k], levelWidth[k], levelHeight[k], u, v);
+            }
+
+            RENDERER_HD float levelMask(int k, float u, float v) const {
+                if (k == 0) return sampleMask(u, v);
+                return bilinearChannel(texels + levelOffset[k], levelWidth[k], levelHeight[k], u, v, maskShift());
+            }
+
+            // Texel coordinates and weights of a bilinear footprint.
+            RENDERER_HD static void footprint(int w, int h, float u, float v, int& x0, int& x1, int& y0, int& y1,
+                float& fx, float& fy) {
+                if (!isfinite(u) || !isfinite(v)) u = v = 0.0f;
+                float x = (u - floorf(u)) * w - 0.5f;
+                float y = (1.0f - (v - floorf(v))) * h - 0.5f;
+                float fx0 = floorf(x), fy0 = floorf(y);
+                fx = x - fx0; fy = y - fy0;
+                x0 = wrap(static_cast<int>(fx0), w); x1 = wrap(x0 + 1, w);
+                y0 = wrap(static_cast<int>(fy0), h); y1 = wrap(y0 + 1, h);
+            }
+
+            RENDERER_HD static Vec3 bilinear(const uint32_t* base, int w, int h, float u, float v) {
+                int x0, x1, y0, y1; float fx, fy;
+                footprint(w, h, u, v, x0, x1, y0, y1, fx, fy);
+                uint32_t c00 = base[static_cast<size_t>(y0) * w + x0];
+                uint32_t c10 = base[static_cast<size_t>(y0) * w + x1];
+                uint32_t c01 = base[static_cast<size_t>(y1) * w + x0];
+                uint32_t c11 = base[static_cast<size_t>(y1) * w + x1];
+                return {channel(c00, c10, c01, c11, 16, fx, fy),
+                        channel(c00, c10, c01, c11, 8, fx, fy),
+                        channel(c00, c10, c01, c11, 0, fx, fy)};
+            }
+
+            RENDERER_HD static float bilinearChannel(const uint32_t* base, int w, int h, float u, float v, int shift) {
+                int x0, x1, y0, y1; float fx, fy;
+                footprint(w, h, u, v, x0, x1, y0, y1, fx, fy);
+                return channel(base[static_cast<size_t>(y0) * w + x0], base[static_cast<size_t>(y0) * w + x1],
+                    base[static_cast<size_t>(y1) * w + x0], base[static_cast<size_t>(y1) * w + x1], shift, fx, fy);
+            }
+
             RENDERER_HD static int wrap(int i, int n) {
                 i %= n;
                 return i < 0 ? i + n : i;
@@ -170,15 +235,50 @@ namespace my_renderer {
         v = (l0 * t.attr[0][4] + l1 * t.attr[1][4] + l2 * t.attr[2][4]) * invZ;
     }
 
+    // Screen-space derivatives of (u, v) at a point with coordinates (u, v) and depth z,
+    // per pixel step in x and y. u = A / z with A and z linear in screen space, so
+    // du/dx = (dA/dx - u * dz/dx) / z.
+    struct UVDerivatives { float dudx, dvdx, dudy, dvdy; };
+
+    RENDERER_HD inline UVDerivatives uvDerivatives(const ScreenTri& t, float u, float v, float z) {
+        // Barycentric weight i changes by (edge i's x / y gradient) * invArea per pixel.
+        const float s = static_cast<float>(kSubpixelScale) * t.invArea;
+        const float dl0dx = static_cast<float>(t.Y[2] - t.Y[1]) * s, dl0dy = static_cast<float>(t.X[1] - t.X[2]) * s;
+        const float dl1dx = static_cast<float>(t.Y[0] - t.Y[2]) * s, dl1dy = static_cast<float>(t.X[2] - t.X[0]) * s;
+        const float dl2dx = static_cast<float>(t.Y[1] - t.Y[0]) * s, dl2dy = static_cast<float>(t.X[0] - t.X[1]) * s;
+        const float dzdx = dl0dx * t.z[0] + dl1dx * t.z[1] + dl2dx * t.z[2];
+        const float dzdy = dl0dy * t.z[0] + dl1dy * t.z[1] + dl2dy * t.z[2];
+        const float dAudx = dl0dx * t.attr[0][3] + dl1dx * t.attr[1][3] + dl2dx * t.attr[2][3];
+        const float dAudy = dl0dy * t.attr[0][3] + dl1dy * t.attr[1][3] + dl2dy * t.attr[2][3];
+        const float dAvdx = dl0dx * t.attr[0][4] + dl1dx * t.attr[1][4] + dl2dx * t.attr[2][4];
+        const float dAvdy = dl0dy * t.attr[0][4] + dl1dy * t.attr[1][4] + dl2dy * t.attr[2][4];
+        const float invZ = 1.0f / z;
+        return {(dAudx - u * dzdx) * invZ, (dAvdx - v * dzdx) * invZ,
+                (dAudy - u * dzdy) * invZ, (dAvdy - v * dzdy) * invZ};
+    }
+
+    // Mip level for a texture of size w x h: log2 of the larger of the x and y footprints in texels.
+    RENDERER_HD inline float mipLod(const UVDerivatives& d, const TextureView& tex) {
+        if (tex.levelCount <= 1) return 0.0f;
+        const float w = static_cast<float>(tex.width), h = static_cast<float>(tex.height);
+        const float ax = d.dudx * w, ay = d.dvdx * h, bx = d.dudy * w, by = d.dvdy * h;
+        const float lx = ax * ax + ay * ay, ly = bx * bx + by * by;
+        const float rho2 = lx > ly ? lx : ly;
+        if (!(rho2 > 1.0f)) return 0.0f;        // magnified (or NaN): full resolution
+        return 0.5f * log2Approx(rho2);
+    }
+
     constexpr float kAlphaCutoff = 0.5f;
 
-    // False if the pixel is cut out by the material's mask (it then writes neither colour nor depth).
+    // False if the point is cut out by the material's mask (it then writes neither colour nor depth).
     RENDERER_HD inline bool alphaTest(const ScreenTri& t, float l0, float l1, float l2, float z,
         const TextureView* textures) {
         if (t.alphaTexture < 0) return true;
         float u, v;
         interpolateUV(t, l0, l1, l2, z, u, v);
-        return textures[t.alphaTexture].sampleMask(u, v) >= kAlphaCutoff;
+        const TextureView& mask = textures[t.alphaTexture];
+        const float lod = mask.levelCount > 1 ? mipLod(uvDerivatives(t, u, v, z), mask) : 0.0f;
+        return mask.sampleMaskLod(u, v, lod) >= kAlphaCutoff;
     }
 
     // Colour of a covered pixel with barycentric weights l0..l2 and interpolated depth z (= 1/w).
@@ -187,9 +287,16 @@ namespace my_renderer {
         if (!t.perPixel) return t.flatColour;
         float r = t.diffuse.x, g = t.diffuse.y, b = t.diffuse.z;
         float u = 0.0f, v = 0.0f;
-        if (t.texture >= 0 || t.emissionTexture >= 0) interpolateUV(t, l0, l1, l2, z, u, v);
+        UVDerivatives d = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (t.texture >= 0 || t.emissionTexture >= 0) {
+            interpolateUV(t, l0, l1, l2, z, u, v);
+            const bool mips = (t.texture >= 0 && textures[t.texture].levelCount > 1)
+                || (t.emissionTexture >= 0 && textures[t.emissionTexture].levelCount > 1);
+            if (mips) d = uvDerivatives(t, u, v, z);
+        }
         if (t.texture >= 0) {
-            Vec3 s = textures[t.texture].sample(u, v);
+            const TextureView& tex = textures[t.texture];
+            Vec3 s = tex.sampleLod(u, v, mipLod(d, tex));
             r *= s.x; g *= s.y; b *= s.z;
         }
         float light = t.light;
@@ -204,10 +311,109 @@ namespace my_renderer {
         }
         float er = t.emission.x, eg = t.emission.y, eb = t.emission.z;
         if (t.emissionTexture >= 0) {
-            Vec3 e = textures[t.emissionTexture].sample(u, v);
+            const TextureView& tex = textures[t.emissionTexture];
+            Vec3 e = tex.sampleLod(u, v, mipLod(d, tex));
             er *= e.x; eg *= e.y; eb *= e.z;
         }
         return packColour(r * light + er, g * light + eg, b * light + eb);
+    }
+
+    // ------------------------------------------------------------------ MSAA
+
+    constexpr int kMsaaSamples = 4;
+
+    // 4x rotated-grid sample positions, relative to the pixel centre, in fixed-point
+    // units (1/256 pixel): (-1/8, -3/8), (3/8, -1/8), (-3/8, 1/8), (1/8, 3/8).
+    RENDERER_HD inline void msaaOffset(int s, int64_t& ox, int64_t& oy) {
+        switch (s) {
+            case 0: ox = -32; oy = -96; break;
+            case 1: ox = 96; oy = -32; break;
+            case 2: ox = -96; oy = 32; break;
+            default: ox = 32; oy = 96; break;
+        }
+    }
+
+    // Per-triangle constants for evaluating the three edge functions at sample positions.
+    struct EdgeSetup {
+        int64_t bias[3];    // top-left fill rule bias per edge
+        int64_t ddx[3];     // edge value change per fixed-point unit in x
+        int64_t ddy[3];     // ... and in y
+    };
+
+    RENDERER_HD inline EdgeSetup edgeSetup(const ScreenTri& t) {
+        EdgeSetup es;
+        const int64_t X[3] = {t.X[0], t.X[1], t.X[2]}, Y[3] = {t.Y[0], t.Y[1], t.Y[2]};
+        // Edge i is opposite vertex i: E0 = (v1, v2), E1 = (v2, v0), E2 = (v0, v1).
+        const int a[3] = {1, 2, 0}, b[3] = {2, 0, 1};
+        for (int i = 0; i < 3; ++i) {
+            es.bias[i] = fillBias(X[a[i]], Y[a[i]], X[b[i]], Y[b[i]]);
+            es.ddx[i] = Y[b[i]] - Y[a[i]];
+            es.ddy[i] = -(X[b[i]] - X[a[i]]);
+        }
+        return es;
+    }
+
+    // One triangle at one pixel with 4x MSAA. e0..e2 are the edge values at the pixel
+    // centre (without fill-rule bias). Coverage, depth and the cut-out test are per
+    // sample; the colour is computed once (at the centre if it is covered, otherwise at
+    // the first covered sample) and stored in every sample the triangle wins.
+    RENDERER_HD inline void msaaPixel(const ScreenTri& t, const EdgeSetup& es, int64_t e0, int64_t e1, int64_t e2,
+        const TextureView* textures, const Vec3& lightDir, float* depth, uint32_t* colour) {
+        bool wins[kMsaaSamples];
+        bool any = false;
+        float sl0 = 0.0f, sl1 = 0.0f, sl2 = 0.0f, sz = 0.0f;   // first winning sample
+        for (int s = 0; s < kMsaaSamples; ++s) {
+            wins[s] = false;
+            int64_t ox, oy;
+            msaaOffset(s, ox, oy);
+            const int64_t s0 = e0 + ox * es.ddx[0] + oy * es.ddy[0];
+            const int64_t s1 = e1 + ox * es.ddx[1] + oy * es.ddy[1];
+            const int64_t s2 = e2 + ox * es.ddx[2] + oy * es.ddy[2];
+            if (((s0 + es.bias[0]) | (s1 + es.bias[1]) | (s2 + es.bias[2])) < 0) continue;
+            const float l0 = static_cast<float>(s0) * t.invArea;
+            const float l1 = static_cast<float>(s1) * t.invArea;
+            const float l2 = static_cast<float>(s2) * t.invArea;
+            const float z = l0 * t.z[0] + l1 * t.z[1] + l2 * t.z[2];
+            if (!(z > depth[s])) continue;
+            if (t.perPixel && !alphaTest(t, l0, l1, l2, z, textures)) continue;
+            depth[s] = z;
+            wins[s] = true;
+            if (!any) { sl0 = l0; sl1 = l1; sl2 = l2; sz = z; any = true; }
+        }
+        if (!any) return;
+
+        uint32_t c = t.flatColour;
+        if (t.perPixel) {
+            const bool centreInside = ((e0 + es.bias[0]) | (e1 + es.bias[1]) | (e2 + es.bias[2])) >= 0;
+            if (centreInside) {
+                const float l0 = static_cast<float>(e0) * t.invArea;
+                const float l1 = static_cast<float>(e1) * t.invArea;
+                const float l2 = static_cast<float>(e2) * t.invArea;
+                c = shadePixel(t, l0, l1, l2, l0 * t.z[0] + l1 * t.z[1] + l2 * t.z[2], textures, lightDir);
+            } else {
+                c = shadePixel(t, sl0, sl1, sl2, sz, textures, lightDir);
+            }
+        }
+        for (int s = 0; s < kMsaaSamples; ++s)
+            if (wins[s]) colour[s] = c;
+    }
+
+    // Average of 4 sample colours, per channel, rounded.
+    RENDERER_HD inline uint32_t resolveColour(const uint32_t* c) {
+        uint32_t result = 0;
+        for (int shift = 0; shift < 32; shift += 8) {
+            uint32_t sum = 2;
+            for (int s = 0; s < kMsaaSamples; ++s) sum += (c[s] >> shift) & 0xFF;
+            result |= (sum >> 2) << shift;
+        }
+        return result;
+    }
+
+    // Depth of the closest sample (larger 1/w is closer).
+    RENDERER_HD inline float resolveDepth(const float* d) {
+        float m = d[0];
+        for (int s = 1; s < kMsaaSamples; ++s) m = d[s] > m ? d[s] : m;
+        return m;
     }
 
     // ------------------------------------------------------------------ transform

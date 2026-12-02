@@ -16,7 +16,7 @@ namespace my_renderer {
             // gives the starting position, clipping planes and movement speed.
             Renderer(int width, int height, std::shared_ptr<const MeshData> mesh, std::unique_ptr<Backend> backend,
                 const Mat4& modelMatrix, const Camera& startCamera,
-                Shading shading = Shading::Smooth, bool textures = true);
+                Shading shading = Shading::Smooth, bool textures = true, int msaa = 1, bool mipmaps = true);
             ~Renderer();
             Renderer(const Renderer&) = delete;
             Renderer& operator=(const Renderer&) = delete;
@@ -41,6 +41,8 @@ namespace my_renderer {
             Mat4 projM;
             Shading shading;
             bool textures;
+            int msaa = 1;           // M toggles 1 <-> 4
+            bool mipmaps = true;    // N toggles
 
             double accumulatedMs = 0.0;
             int accumulatedFrames = 0;
