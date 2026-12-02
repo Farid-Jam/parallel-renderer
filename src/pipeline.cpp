@@ -4,9 +4,8 @@
 
 namespace my_renderer {
     namespace {
-        constexpr float AMBIENT = 0.15f;
-        constexpr int64_t kSub = int64_t(1) << kSubpixelBits;   // fixed-point units per pixel
-        constexpr int64_t kHalf = kSub / 2;                      // pixel centre offset
+        constexpr int64_t kSub = kSubpixelScale;
+        constexpr int64_t kHalf = kSubpixelHalf;
 
         // Geometry is clipped to |x|, |y| <= kGuardBand * w. Inside that band triangles
         // are only clamped to the screen by their bounding box; the band keeps
@@ -17,22 +16,6 @@ namespace my_renderer {
         const Material& defaultMaterial() {
             static const Material m;
             return m;
-        }
-
-        inline float lambert(const Vec3& n, const Vec3& lightDir) {
-            float len2 = dot(n, n);
-            if (len2 < 1e-24f) return AMBIENT;
-            float ndotl = dot(n, lightDir) / std::sqrt(len2);
-            return AMBIENT + (1.0f - AMBIENT) * std::max(0.0f, ndotl);
-        }
-
-        inline uint32_t toByte(float c) {
-            c = c < 0.0f ? 0.0f : (c > 1.0f ? 1.0f : c);
-            return static_cast<uint32_t>(c * 255.0f + 0.5f);
-        }
-
-        inline uint32_t packColour(float r, float g, float b) {
-            return 0xFF000000u | (toByte(r) << 16) | (toByte(g) << 8) | toByte(b);
         }
 
         inline ClipVertex lerp(const ClipVertex& a, const ClipVertex& b, float t) {
@@ -71,21 +54,6 @@ namespace my_renderer {
             return m;
         }
 
-        // Twice the signed area of (a, b, p) in fixed point; > 0 when p is left of a->b
-        // (inside a counter-clockwise triangle on a y-down screen).
-        inline int64_t edge(int64_t ax, int64_t ay, int64_t bx, int64_t by, int64_t px, int64_t py) {
-            return (px - ax) * (by - ay) - (py - ay) * (bx - ax);
-        }
-
-        // Top-left fill rule: pixels exactly on an edge belong to the triangle only if
-        // it is a top edge (horizontal, interior below) or a left edge (interior to the
-        // right). Returns the bias added to the edge value so that "inside" is >= 0.
-        inline int64_t fillBias(int64_t ax, int64_t ay, int64_t bx, int64_t by) {
-            int64_t dx = bx - ax, dy = by - ay;
-            bool topLeft = dy > 0 || (dy == 0 && dx < 0);
-            return topLeft ? 0 : -1;
-        }
-
         struct TriShading {
             Vec3 diffuse;
             int32_t texture;
@@ -115,7 +83,7 @@ namespace my_renderer {
             }
 
             // Back-face and degenerate culling (counter-clockwise front faces).
-            int64_t area = edge(t.X[0], t.Y[0], t.X[1], t.Y[1], t.X[2], t.Y[2]);
+            int64_t area = edgeFunction(t.X[0], t.Y[0], t.X[1], t.Y[1], t.X[2], t.Y[2]);
             if (area <= 0) return 0;
 
             int32_t minXs = std::min({t.X[0], t.X[1], t.X[2]}), maxXs = std::max({t.X[0], t.X[1], t.X[2]});
@@ -153,16 +121,16 @@ namespace my_renderer {
             const int64_t stepX2 = (Y1 - Y0) * kSub, stepY2 = -(X1 - X0) * kSub;
 
             const int64_t px = minX * kSub + kHalf, py = minY * kSub + kHalf;
-            int64_t row0 = edge(X1, Y1, X2, Y2, px, py) + bias0;
-            int64_t row1 = edge(X2, Y2, X0, Y0, px, py) + bias1;
-            int64_t row2 = edge(X0, Y0, X1, Y1, px, py) + bias2;
+            int64_t row0 = edgeFunction(X1, Y1, X2, Y2, px, py) + bias0;
+            int64_t row1 = edgeFunction(X2, Y2, X0, Y0, px, py) + bias1;
+            int64_t row2 = edgeFunction(X0, Y0, X1, Y1, px, py) + bias2;
 
             const float invArea = t.invArea;
             const float z0 = t.z[0], z1 = t.z[1], z2 = t.z[2];
             uint32_t* color = fb.color.data();
             float* depth = fb.depth.data();
             const int width = fb.width;
-            const Texture* tex = (PerPixel && t.texture >= 0) ? &ctx.textures[t.texture] : nullptr;
+            const TextureView* textures = ctx.textures.data();
 
             for (int y = minY; y <= maxY; ++y) {
                 int64_t e0 = row0, e1 = row1, e2 = row2;
@@ -176,25 +144,7 @@ namespace my_renderer {
                         if (z > depth[index]) {
                             depth[index] = z;
                             if constexpr (PerPixel) {
-                                float r = t.diffuse.x, g = t.diffuse.y, b = t.diffuse.z;
-                                if (tex) {
-                                    float invZ = 1.0f / z;
-                                    float u = (l0 * t.attr[0][3] + l1 * t.attr[1][3] + l2 * t.attr[2][3]) * invZ;
-                                    float v = (l0 * t.attr[0][4] + l1 * t.attr[1][4] + l2 * t.attr[2][4]) * invZ;
-                                    Vec3 s = tex->sample(u, v);
-                                    r *= s.x; g *= s.y; b *= s.z;
-                                }
-                                float light = t.light;
-                                if (t.smooth) {
-                                    // Direction only, so the common 1/z factor can be skipped.
-                                    Vec3 n = {
-                                        l0 * t.attr[0][0] + l1 * t.attr[1][0] + l2 * t.attr[2][0],
-                                        l0 * t.attr[0][1] + l1 * t.attr[1][1] + l2 * t.attr[2][1],
-                                        l0 * t.attr[0][2] + l1 * t.attr[1][2] + l2 * t.attr[2][2]
-                                    };
-                                    light = lambert(n, ctx.lightDir);
-                                }
-                                color[index] = packColour(r * light, g * light, b * light);
+                                color[index] = shadePixel(t, l0, l1, l2, z, textures, ctx.lightDir);
                             } else {
                                 color[index] = t.flatColour;
                             }
@@ -231,7 +181,8 @@ namespace my_renderer {
 
     ShadingContext makeShadingContext(const MeshData& mesh, const FrameParams& params) {
         ShadingContext ctx;
-        ctx.textures = mesh.textures.data();
+        ctx.textures.reserve(mesh.textures.size());
+        for (const auto& tex : mesh.textures) ctx.textures.push_back(tex.view());
         ctx.lightDir = normalize(params.lightDir);
         return ctx;
     }
@@ -370,9 +321,9 @@ namespace my_renderer {
     PixelSample samplePixel(const ScreenTri& t, int px, int py) {
         const int64_t X0 = t.X[0], Y0 = t.Y[0], X1 = t.X[1], Y1 = t.Y[1], X2 = t.X[2], Y2 = t.Y[2];
         const int64_t cx = px * kSub + kHalf, cy = py * kSub + kHalf;
-        int64_t e0 = edge(X1, Y1, X2, Y2, cx, cy);
-        int64_t e1 = edge(X2, Y2, X0, Y0, cx, cy);
-        int64_t e2 = edge(X0, Y0, X1, Y1, cx, cy);
+        int64_t e0 = edgeFunction(X1, Y1, X2, Y2, cx, cy);
+        int64_t e1 = edgeFunction(X2, Y2, X0, Y0, cx, cy);
+        int64_t e2 = edgeFunction(X0, Y0, X1, Y1, cx, cy);
 
         PixelSample s;
         s.covered = ((e0 + fillBias(X1, Y1, X2, Y2)) | (e1 + fillBias(X2, Y2, X0, Y0))

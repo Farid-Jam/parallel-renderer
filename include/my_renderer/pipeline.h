@@ -26,6 +26,7 @@
 #include "my_renderer/geometry.h"
 #include "my_renderer/linalg.h"
 #include "my_renderer/mesh.h"
+#include "my_renderer/raster_core.h"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -61,25 +62,6 @@ namespace my_renderer {
         Vec2 uv;
     };
 
-    // Screen positions are fixed point with this many fractional bits (1/256 pixel).
-    constexpr int kSubpixelBits = 8;
-
-    // A triangle after setup, ready for rasterization.
-    struct ScreenTri {
-        int32_t X[3], Y[3];     // fixed-point screen positions
-        float z[3];             // 1/w per vertex (depth, larger is closer)
-        float attr[3][5];       // (normal.xyz, u, v) * 1/w per vertex, for perspective-correct interpolation
-        float invArea;          // 1 / (twice the signed area in fixed-point units)
-        float light;            // flat lighting factor
-        Vec3 diffuse;           // material colour
-        int32_t texture;        // texture index, -1 if untextured or texturing disabled
-        uint32_t flatColour;    // final colour when perPixel == 0
-        int32_t minX, maxX;     // inclusive pixel bounding box, clamped to the screen
-        int32_t minY, maxY;
-        uint8_t perPixel;       // 1 if colour must be computed per pixel (smooth shading or texture)
-        uint8_t smooth;         // 1 for per-pixel lighting
-    };
-
     struct TileGrid {
         int width = 0, height = 0;
         int tileSize = 64;
@@ -102,7 +84,7 @@ namespace my_renderer {
 
     // Everything the raster stage needs besides the triangles.
     struct ShadingContext {
-        const Texture* textures = nullptr;
+        std::vector<TextureView> textures;    // views of MeshData::textures
         Vec3 lightDir = {0.0f, 0.0f, 1.0f};   // normalised
     };
 

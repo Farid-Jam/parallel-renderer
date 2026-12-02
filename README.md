@@ -67,6 +67,22 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+### CUDA on Google Colab
+
+The CUDA code needs an NVIDIA GPU. On [Colab](https://colab.research.google.com), choose **Runtime → Change runtime type → T4 GPU**, then run in a notebook cell:
+
+```bash
+!nvidia-smi
+!git clone https://github.com/Farid-Jam/parallel-renderer.git
+%cd parallel-renderer
+!cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_INTERACTIVE=OFF -DENABLE_CUDA=ON -DENABLE_OPENMP=ON
+!cmake --build build -j
+!./build/cuda_info      # prints the GPU and checks shared host/device code (PASS / FAIL)
+!./build/tests
+```
+
+`ENABLE_CUDA` is off by default, so machines without `nvcc` build as normal. `raster_core.h` holds the per-pixel code shared by the CPU and GPU (`RENDERER_HD` = `__host__ __device__` under `nvcc`).
+
 ## **Benchmarking**
 
 `bench` renders a deterministic camera orbit around the scene and reports median per-stage timings.
@@ -98,7 +114,7 @@ visible triangles (median): 193192 of 412498
 | `--orbit DEG` | 360 | camera orbit covered by the measured frames |
 | `--shading MODE` | `smooth` | `flat` (per-triangle) or `smooth` (per-pixel) lighting |
 | `--textures on\|off` | `on` | use material textures |
-| `--csv FILE` | – | append a summary row (median / mean / min / max / stddev and per-stage medians). In `--benchmark` mode, overwrites the file with suite results |
+| `--csv FILE` | – | append a summary row (median / mean / min / max / stddev and per-stage medians, including `transfer_ms` for GPU copies). In `--benchmark` mode, overwrites the file with suite results |
 | `--dump FILE.ppm` | – | write the last frame as an image in a single-run mode only |
 | `--label TEXT` | – | free-form tag stored in the CSV |
 | `--benchmark` | off | run the full benchmark suite across workloads and available backends; requires `--csv FILE` |

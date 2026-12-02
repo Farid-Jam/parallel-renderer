@@ -63,6 +63,27 @@ if(ENABLE_OPENMP)
     target_link_libraries(renderer_core PRIVATE OpenMP::OpenMP_CXX)
 endif()
 
+# ---- CUDA (optional; needs nvcc, e.g. on Google Colab) ----
+option(ENABLE_CUDA "Build the CUDA backend and tools" OFF)
+if(ENABLE_CUDA)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+            set(CMAKE_CUDA_ARCHITECTURES native)   # the GPU in this machine
+        else()
+            set(CMAKE_CUDA_ARCHITECTURES 75)       # Tesla T4 (Colab)
+        endif()
+    endif()
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+
+    # Toolchain check: prints the GPU and compares shared host/device code.
+    # --fmad=false stops nvcc fusing multiply-adds, so device floating point matches the host.
+    add_executable(cuda_info tools/cuda_info.cu)
+    target_include_directories(cuda_info PRIVATE include)
+    target_compile_options(cuda_info PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+endif()
+
 # ---- Headless benchmark ----
 add_executable(bench src/bench_main.cpp)
 target_link_libraries(bench PRIVATE renderer_core)

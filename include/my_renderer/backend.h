@@ -11,8 +11,11 @@
 
 namespace my_renderer {
     // Wall-clock time of each pipeline stage for one frame, in milliseconds.
+    // transferMs is host<->device copying (GPU backends only; 0 on the CPU) and is
+    // included in totalMs.
     struct FrameStats {
         double clearMs = 0, transformMs = 0, setupMs = 0, binMs = 0, rasterMs = 0;
+        double transferMs = 0;
         double totalMs = 0;
         size_t visibleTriangles = 0;
     };

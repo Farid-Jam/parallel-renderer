@@ -225,12 +225,13 @@ static void runBenchmark(const Options& o) {
     double setupMed = median(column(samples, [](const FrameStats& s) { return s.setupMs; }));
     double binMed = median(column(samples, [](const FrameStats& s) { return s.binMs; }));
     double rasterMed = median(column(samples, [](const FrameStats& s) { return s.rasterMs; }));
+    double transferMed = median(column(samples, [](const FrameStats& s) { return s.transferMs; }));
     double visibleMed = median(column(samples, [](const FrameStats& s) { return s.visibleTriangles; }));
 
     if (!o.quiet) std::printf("frame ms: median %.3f  mean %.3f  min %.3f  max %.3f  stddev %.3f  (%.1f fps)\n",
         med, mean, mn, mx, stddev, 1000.0 / med);
-    if (!o.quiet) std::printf("stage median ms: clear %.3f  transform %.3f  setup %.3f  bin %.3f  raster %.3f\n",
-        clearMed, xformMed, setupMed, binMed, rasterMed);
+    if (!o.quiet) std::printf("stage median ms: clear %.3f  transform %.3f  setup %.3f  bin %.3f  raster %.3f  transfer %.3f\n",
+        clearMed, xformMed, setupMed, binMed, rasterMed, transferMed);
     if (!o.quiet) std::printf("visible triangles (median): %.0f of %zu\n", visibleMed, numTris);
 
     if (!o.dump.empty()) {
@@ -246,14 +247,15 @@ static void runBenchmark(const Options& o) {
         if (!has_content) {
             out << "label,backend,threads,schedule,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,frames,warmup,"
                     "total_median_ms,total_mean_ms,total_min_ms,total_max_ms,total_stddev_ms,"
-                    "clear_ms,transform_ms,setup_ms,bin_ms,raster_ms\n";
+                    "clear_ms,transform_ms,setup_ms,bin_ms,raster_ms,transfer_ms\n";
         }
         out << csvEscape(o.label) << ',' << backend->name() << ',' << backend->threads() << ',' << schedule << ','
             << o.width << ',' << o.height << ',' << csvEscape(scene.description) << ',' << numTris << ','
             << visibleMed << ',' << o.tileSize << ',' << shadingName(o.shading) << ','
             << (o.textures ? "on" : "off") << ',' << o.frames << ',' << o.warmup << ','
             << med << ',' << mean << ',' << mn << ',' << mx << ',' << stddev << ','
-            << clearMed << ',' << xformMed << ',' << setupMed << ',' << binMed << ',' << rasterMed << '\n';
+            << clearMed << ',' << xformMed << ',' << setupMed << ',' << binMed << ',' << rasterMed << ','
+            << transferMed << '\n';
     }
 }
 
