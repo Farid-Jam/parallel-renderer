@@ -7,7 +7,7 @@
 
 namespace my_renderer {
     Renderer::Renderer(int w, int h, std::shared_ptr<const MeshData> meshData, std::unique_ptr<Backend> be,
-        const Mat4& modelMatrix, Shading shadingMode, bool useTextures)
+        const Mat4& modelMatrix, const Camera& startCamera, Shading shadingMode, bool useTextures)
         : mesh(std::move(meshData)), backend(std::move(be)), framebuffer(w, h), width(w), height(h),
           shading(shadingMode), textures(useTextures) {
         if (SDL_Init(SDL_INIT_VIDEO) < 0) throw std::runtime_error(SDL_GetError());
@@ -21,6 +21,7 @@ namespace my_renderer {
         if (surface->format->BytesPerPixel != 4) throw std::runtime_error("expected a 32-bit window surface");
 
         SDL_SetRelativeMouseMode(SDL_TRUE);
+        camera = startCamera;
         camera.aspectRatio = static_cast<float>(width) / height;
         projM = project(camera.fov, camera.farPlane, camera.nearPlane, camera.aspectRatio);
         modelM = modelMatrix;
@@ -51,7 +52,14 @@ namespace my_renderer {
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) running = false;
-            if (event.type == SDL_KEYDOWN && event.key.keysym.sym == SDLK_ESCAPE) running = false;
+            if (event.type == SDL_KEYDOWN) {
+                switch (event.key.keysym.sym) {
+                    case SDLK_ESCAPE: running = false; break;
+                    case SDLK_EQUALS: case SDLK_KP_PLUS: camera.speed *= 2.0f; break;   // faster
+                    case SDLK_MINUS: case SDLK_KP_MINUS: camera.speed *= 0.5f; break;   // slower
+                    default: break;
+                }
+            }
 
             if (event.type == SDL_MOUSEMOTION) {
                 camera.yaw += camera.sensitivity * event.motion.xrel;
@@ -100,8 +108,8 @@ namespace my_renderer {
         uint64_t now = SDL_GetPerformanceCounter();
         if (now - lastTitleUpdate > SDL_GetPerformanceFrequency() / 2) {
             char title[160];
-            std::snprintf(title, sizeof(title), "Software Rasterizer - %s x%d - %.2f ms/frame",
-                backend->name().c_str(), backend->threads(), accumulatedMs / accumulatedFrames);
+            std::snprintf(title, sizeof(title), "Software Rasterizer - %s x%d - %.2f ms/frame - speed %g (=/-)",
+                backend->name().c_str(), backend->threads(), accumulatedMs / accumulatedFrames, camera.speed);
             SDL_SetWindowTitle(window, title);
             accumulatedMs = 0.0;
             accumulatedFrames = 0;

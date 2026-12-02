@@ -27,8 +27,8 @@ compile_commands.json
 results/
 *.ppm
 
-# Downloaded at configure time by CMake FetchContent
-assets/models/erato/
+# Models, materials and textures (downloaded or copied in; can be hundreds of MB)
+assets/
 
 # clangd index
 .cache/

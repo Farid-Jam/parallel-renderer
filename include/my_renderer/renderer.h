@@ -12,9 +12,11 @@ namespace my_renderer {
     // Interactive SDL viewer (WASD + mouse) that renders through any Backend.
     class Renderer {
         public:
-            // `modelMatrix` places the mesh in the world (object -> world).
+            // `modelMatrix` places the mesh in the world (object -> world); `startCamera`
+            // gives the starting position, clipping planes and movement speed.
             Renderer(int width, int height, std::shared_ptr<const MeshData> mesh, std::unique_ptr<Backend> backend,
-                const Mat4& modelMatrix, Shading shading = Shading::Smooth, bool textures = true);
+                const Mat4& modelMatrix, const Camera& startCamera,
+                Shading shading = Shading::Smooth, bool textures = true);
             ~Renderer();
             Renderer(const Renderer&) = delete;
             Renderer& operator=(const Renderer&) = delete;
