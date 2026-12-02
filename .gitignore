@@ -32,3 +32,6 @@ assets/
 
 # clangd index
 .cache/
+
+# Python
+__pycache__/
