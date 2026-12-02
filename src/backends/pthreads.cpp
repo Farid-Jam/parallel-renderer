@@ -214,7 +214,7 @@ namespace my_renderer {
                     if (id == 0) times[0] = Clock::now();
 
                     forEachItem(Clear, numTiles, id, [&](size_t t) {
-                        fb.clearRect(grid.tile(static_cast<int>(t)));
+                        fb.clearRect(grid.tile(static_cast<int>(t)), params.background);
                     });
                     barrier.wait();
                     if (id == 0) times[1] = Clock::now();

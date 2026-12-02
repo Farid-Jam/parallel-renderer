@@ -19,7 +19,9 @@ namespace my_renderer {
         // Loads JPEG / PNG / PNM / TGA / BMP. Returns false on failure.
         static bool load(const std::string& path, Texture& out);
 
-        TextureView view() const { return TextureView{width, height, texels.data()}; }
+        bool hasAlpha = false;          // image had an alpha channel
+
+        TextureView view() const { return TextureView{width, height, texels.data(), static_cast<uint8_t>(hasAlpha)}; }
 
         // u, v in texture space (v = 0 is the bottom of the image, as in OBJ). Returns RGB in [0, 1].
         Vec3 sample(float u, float v) const { return view().sample(u, v); }
@@ -28,7 +30,13 @@ namespace my_renderer {
     struct Material {
         std::string name = "default";
         Vec3 diffuse = {1.0f, 1.0f, 1.0f};  // Kd
-        int texture = -1;                   // index into MeshData::textures, -1 = none
+        int texture = -1;                   // map_Kd: index into MeshData::textures, -1 = none
+        Vec3 emission = {0.0f, 0.0f, 0.0f}; // Ke
+        int emissionTexture = -1;           // map_Ke
+        int alphaTexture = -1;              // map_d (cut-out mask; makes the material double-sided)
+
+        // Plain-data form used by the pipeline (CPU and GPU).
+        MaterialView view() const { return MaterialView{diffuse, texture, emission, emissionTexture, alphaTexture}; }
     };
 
     struct MeshData {

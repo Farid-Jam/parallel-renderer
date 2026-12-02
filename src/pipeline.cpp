@@ -12,7 +12,7 @@ namespace my_renderer {
             return m;
         }
 
-        MaterialView materialView(const Material& m) { return MaterialView{m.diffuse, m.texture}; }
+        MaterialView materialView(const Material& m) { return m.view(); }
 
         struct VectorEmit {
             std::vector<ScreenTri>* out;
@@ -55,7 +55,8 @@ namespace my_renderer {
                         float l1 = static_cast<float>(e1 - bias1) * invArea;
                         float l2 = static_cast<float>(e2 - bias2) * invArea;
                         float z = l0 * z0 + l1 * z1 + l2 * z2;
-                        if (z > depth[index]) {
+                        // Cut-out pixels (alpha mask) write neither colour nor depth.
+                        if (z > depth[index] && (!PerPixel || alphaTest(t, l0, l1, l2, z, textures))) {
                             depth[index] = z;
                             if constexpr (PerPixel) {
                                 color[index] = shadePixel(t, l0, l1, l2, z, textures, ctx.lightDir);

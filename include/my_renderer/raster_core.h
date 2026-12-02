@@ -38,7 +38,10 @@ namespace my_renderer {
     // The parts of a material the pipeline needs, as plain data.
     struct MaterialView {
         Vec3 diffuse;
-        int32_t texture;    // -1 = none
+        int32_t texture;            // diffuse texture, -1 = none
+        Vec3 emission;              // Ke, added on top of the lit colour
+        int32_t emissionTexture;    // map_Ke, -1 = none
+        int32_t alphaTexture;       // map_d cut-out mask, -1 = none; such materials are double-sided
     };
 
     // Per-frame setup constants, as plain data.
@@ -60,18 +63,22 @@ namespace my_renderer {
         float light;            // flat lighting factor
         Vec3 diffuse;           // material colour
         int32_t texture;        // texture index, -1 if untextured or texturing disabled
+        Vec3 emission;          // emitted colour (Ke)
+        int32_t emissionTexture;// emission texture (map_Ke), -1 = none
+        int32_t alphaTexture;   // cut-out mask (map_d), -1 = none
         uint32_t flatColour;    // final colour when perPixel == 0
         int32_t minX, maxX;     // inclusive pixel bounding box, clamped to the screen
         int32_t minY, maxY;
-        uint8_t perPixel;       // 1 if colour must be computed per pixel (smooth shading or texture)
+        uint8_t perPixel;       // 1 if colour must be computed per pixel (smooth shading or any texture)
         uint8_t smooth;         // 1 for per-pixel lighting
     };
 
-    // Non-owning view of an RGB texture (0xAARRGGBB, row 0 = top), usable on host and device.
+    // Non-owning view of a texture (0xAARRGGBB, row 0 = top), usable on host and device.
     struct TextureView {
         int width = 0;
         int height = 0;
         const uint32_t* texels = nullptr;
+        uint8_t hasAlpha = 0;   // image has an alpha channel (used as the cut-out mask)
 
         // Bilinear sample with repeat wrapping. v = 0 is the bottom of the image, as in OBJ.
         RENDERER_HD Vec3 sample(float u, float v) const {
@@ -89,6 +96,23 @@ namespace my_renderer {
             return {channel(c00, c10, c01, c11, 16, fx, fy),
                     channel(c00, c10, c01, c11, 8, fx, fy),
                     channel(c00, c10, c01, c11, 0, fx, fy)};
+        }
+
+        // Cut-out mask value in [0, 1]: the alpha channel if the image has one, else red
+        // (greyscale masks such as the Bistro's *_mask.png). Same filtering as sample().
+        RENDERER_HD float sampleMask(float u, float v) const {
+            if (!isfinite(u) || !isfinite(v)) u = v = 0.0f;
+            float x = (u - floorf(u)) * width - 0.5f;
+            float y = (1.0f - (v - floorf(v))) * height - 0.5f;
+            float fx0 = floorf(x), fy0 = floorf(y);
+            float fx = x - fx0, fy = y - fy0;
+            int x0 = wrap(static_cast<int>(fx0), width), x1 = wrap(x0 + 1, width);
+            int y0 = wrap(static_cast<int>(fy0), height), y1 = wrap(y0 + 1, height);
+            uint32_t c00 = texels[static_cast<size_t>(y0) * width + x0];
+            uint32_t c10 = texels[static_cast<size_t>(y0) * width + x1];
+            uint32_t c01 = texels[static_cast<size_t>(y1) * width + x0];
+            uint32_t c11 = texels[static_cast<size_t>(y1) * width + x1];
+            return channel(c00, c10, c01, c11, hasAlpha ? 24 : 16, fx, fy);
         }
 
         private:
@@ -139,15 +163,32 @@ namespace my_renderer {
         return topLeft ? 0 : -1;
     }
 
+    // Perspective-correct texture coordinates at barycentric weights l0..l2, depth z (= 1/w).
+    RENDERER_HD inline void interpolateUV(const ScreenTri& t, float l0, float l1, float l2, float z, float& u, float& v) {
+        float invZ = 1.0f / z;
+        u = (l0 * t.attr[0][3] + l1 * t.attr[1][3] + l2 * t.attr[2][3]) * invZ;
+        v = (l0 * t.attr[0][4] + l1 * t.attr[1][4] + l2 * t.attr[2][4]) * invZ;
+    }
+
+    constexpr float kAlphaCutoff = 0.5f;
+
+    // False if the pixel is cut out by the material's mask (it then writes neither colour nor depth).
+    RENDERER_HD inline bool alphaTest(const ScreenTri& t, float l0, float l1, float l2, float z,
+        const TextureView* textures) {
+        if (t.alphaTexture < 0) return true;
+        float u, v;
+        interpolateUV(t, l0, l1, l2, z, u, v);
+        return textures[t.alphaTexture].sampleMask(u, v) >= kAlphaCutoff;
+    }
+
     // Colour of a covered pixel with barycentric weights l0..l2 and interpolated depth z (= 1/w).
     RENDERER_HD inline uint32_t shadePixel(const ScreenTri& t, float l0, float l1, float l2, float z,
         const TextureView* textures, const Vec3& lightDir) {
         if (!t.perPixel) return t.flatColour;
         float r = t.diffuse.x, g = t.diffuse.y, b = t.diffuse.z;
+        float u = 0.0f, v = 0.0f;
+        if (t.texture >= 0 || t.emissionTexture >= 0) interpolateUV(t, l0, l1, l2, z, u, v);
         if (t.texture >= 0) {
-            float invZ = 1.0f / z;
-            float u = (l0 * t.attr[0][3] + l1 * t.attr[1][3] + l2 * t.attr[2][3]) * invZ;
-            float v = (l0 * t.attr[0][4] + l1 * t.attr[1][4] + l2 * t.attr[2][4]) * invZ;
             Vec3 s = textures[t.texture].sample(u, v);
             r *= s.x; g *= s.y; b *= s.z;
         }
@@ -161,7 +202,12 @@ namespace my_renderer {
             };
             light = lambert(n, lightDir);
         }
-        return packColour(r * light, g * light, b * light);
+        float er = t.emission.x, eg = t.emission.y, eb = t.emission.z;
+        if (t.emissionTexture >= 0) {
+            Vec3 e = textures[t.emissionTexture].sample(u, v);
+            er *= e.x; eg *= e.y; eb *= e.z;
+        }
+        return packColour(r * light + er, g * light + eg, b * light + eb);
     }
 
     // ------------------------------------------------------------------ transform
@@ -233,10 +279,14 @@ namespace my_renderer {
         struct TriShading {
             Vec3 diffuse;
             int32_t texture;
-            float light;
-            uint32_t flatColour;
+            Vec3 emission;
+            int32_t emissionTexture;
+            int32_t alphaTexture;
+            float light, lightBack;              // flat lighting of the front / back face
+            uint32_t flatColour, flatColourBack;
             uint8_t perPixel;
             uint8_t smooth;
+            uint8_t doubleSided;
         };
 
         // Divides, snaps to fixed point and culls one triangle; calls emit(tri) if it survives.
@@ -259,8 +309,21 @@ namespace my_renderer {
                 t.attr[k][4] = v[k]->uv.y * invW;
             }
 
-            // Back-face and degenerate culling (counter-clockwise front faces).
+            // Back-face and degenerate culling (counter-clockwise front faces). Double-sided
+            // materials keep back faces: swap two vertices so the triangle is counter-clockwise
+            // and flip the normals so it is lit as seen from this side.
             int64_t area = edgeFunction(t.X[0], t.Y[0], t.X[1], t.Y[1], t.X[2], t.Y[2]);
+            bool back = false;
+            if (area < 0 && sh.doubleSided) {
+                back = true;
+                area = -area;
+                int32_t ti = t.X[1]; t.X[1] = t.X[2]; t.X[2] = ti;
+                ti = t.Y[1]; t.Y[1] = t.Y[2]; t.Y[2] = ti;
+                float tf = t.z[1]; t.z[1] = t.z[2]; t.z[2] = tf;
+                for (int c = 0; c < 5; ++c) { tf = t.attr[1][c]; t.attr[1][c] = t.attr[2][c]; t.attr[2][c] = tf; }
+                for (int k = 0; k < 3; ++k)
+                    for (int c = 0; c < 3; ++c) t.attr[k][c] = -t.attr[k][c];
+            }
             if (area <= 0) return 0;
 
             int32_t minXs = min3(t.X[0], t.X[1], t.X[2]), maxXs = max3(t.X[0], t.X[1], t.X[2]);
@@ -273,10 +336,13 @@ namespace my_renderer {
             if (t.minX > t.maxX || t.minY > t.maxY) return 0;
 
             t.invArea = 1.0f / static_cast<float>(area);
-            t.light = sh.light;
+            t.light = back ? sh.lightBack : sh.light;
             t.diffuse = sh.diffuse;
             t.texture = sh.texture;
-            t.flatColour = sh.flatColour;
+            t.emission = sh.emission;
+            t.emissionTexture = sh.emissionTexture;
+            t.alphaTexture = sh.alphaTexture;
+            t.flatColour = back ? sh.flatColourBack : sh.flatColour;
             t.perPixel = sh.perPixel;
             t.smooth = sh.smooth;
             emit(t);
@@ -305,10 +371,19 @@ namespace my_renderer {
         detail::TriShading sh;
         sh.diffuse = material.diffuse;
         sh.texture = (p.textures && material.texture >= 0) ? material.texture : -1;
-        sh.light = lambert(cross(b.world - a.world, c.world - a.world), p.lightDir);
+        sh.emission = material.emission;
+        sh.emissionTexture = (p.textures && material.emissionTexture >= 0) ? material.emissionTexture : -1;
+        sh.alphaTexture = (p.textures && material.alphaTexture >= 0) ? material.alphaTexture : -1;
+        sh.doubleSided = material.alphaTexture >= 0;   // cut-out foliage, banners, ... are thin sheets
+        const Vec3 faceNormal = cross(b.world - a.world, c.world - a.world);
+        sh.light = lambert(faceNormal, p.lightDir);
+        sh.lightBack = lambert(faceNormal * -1.0f, p.lightDir);
         sh.smooth = p.smooth;
-        sh.perPixel = sh.smooth || sh.texture >= 0;
-        sh.flatColour = packColour(sh.diffuse.x * sh.light, sh.diffuse.y * sh.light, sh.diffuse.z * sh.light);
+        sh.perPixel = sh.smooth || sh.texture >= 0 || sh.emissionTexture >= 0 || sh.alphaTexture >= 0;
+        sh.flatColour = packColour(sh.diffuse.x * sh.light + sh.emission.x, sh.diffuse.y * sh.light + sh.emission.y,
+            sh.diffuse.z * sh.light + sh.emission.z);
+        sh.flatColourBack = packColour(sh.diffuse.x * sh.lightBack + sh.emission.x,
+            sh.diffuse.y * sh.lightBack + sh.emission.y, sh.diffuse.z * sh.lightBack + sh.emission.z);
 
         bool needsClip = false;
         const ClipVertex* tri[3] = {&a, &b, &c};

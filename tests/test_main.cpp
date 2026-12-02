@@ -327,6 +327,161 @@ TEST(texture_sampling_hits_texel_centres_and_wraps) {
     CHECK_NEAR(wrapped.x, 1.0, 1e-6); CHECK_NEAR(wrapped.y, 0.0, 1e-6);
 }
 
+// ---------------------------------------------------------------- cut-outs, emission, background
+
+namespace {
+    // Screen-aligned quad (identity transforms) with u running u0..u1 left to right.
+    MeshData quadMesh(float u0, float u1, bool clockwise = false) {
+        MeshData m;
+        const Vec3 pos[4] = {{-0.8f, -0.8f, 0}, {0.8f, -0.8f, 0}, {0.8f, 0.8f, 0}, {-0.8f, 0.8f, 0}};
+        const Vec2 uv[4] = {{u0, 0.5f}, {u1, 0.5f}, {u1, 0.5f}, {u0, 0.5f}};
+        for (int i = 0; i < 4; ++i) {
+            Vertex v{};
+            v.position = pos[i];
+            v.normal = {0.0f, 0.0f, clockwise ? -1.0f : 1.0f};   // consistent with the winding
+            v.texCoord = uv[i];
+            m.vertices.push_back(v);
+        }
+        m.indices = clockwise ? std::vector<uint32_t>{0, 2, 1, 0, 3, 2} : std::vector<uint32_t>{0, 1, 2, 0, 2, 3};
+        m.materials.push_back(Material{});
+        m.triangleMaterials.assign(2, 0u);
+        return m;
+    }
+
+    Texture solidTexture(std::vector<uint32_t> texels, int w, int h, bool hasAlpha = false) {
+        Texture t;
+        t.width = w;
+        t.height = h;
+        t.texels = std::move(texels);
+        t.hasAlpha = hasAlpha;
+        return t;
+    }
+}
+
+TEST(alpha_mask_cuts_out_pixels_and_writes_no_depth) {
+    // Greyscale mask: black texel then white texel. u runs 0.25..0.75 across the quad, so
+    // the mask ramps 0 -> 1 and the left half (mask < 0.5) is cut out.
+    MeshData m = quadMesh(0.25f, 0.75f);
+    m.textures.push_back(solidTexture({0xFF000000u, 0xFFFFFFFFu}, 2, 1));
+    m.materials[0].alphaTexture = 0;
+    Framebuffer fb = render(m, orthoParams());
+    int left = 0, right = 0;
+    for (int y = 10; y < 54; ++y) {
+        left += fb.depth[y * W + 12] > 0.0f;
+        right += fb.depth[y * W + 51] > 0.0f;
+    }
+    CHECK(left == 0);
+    CHECK(right == 44);
+    int covered = countCovered(fb);
+    CHECK(covered > 800 && covered < 1500);   // about half of the ~51x51 quad
+}
+
+TEST(alpha_mask_uses_alpha_channel_when_present) {
+    // RGBA mask: colour is white everywhere, alpha is 0 then 255.
+    MeshData m = quadMesh(0.25f, 0.75f);
+    m.textures.push_back(solidTexture({0x00FFFFFFu, 0xFFFFFFFFu}, 2, 1, true));
+    m.materials[0].alphaTexture = 0;
+    Framebuffer fb = render(m, orthoParams());
+    CHECK(fb.depth[32 * W + 12] == 0.0f);
+    CHECK(fb.depth[32 * W + 51] > 0.0f);
+}
+
+TEST(cut_out_materials_are_double_sided) {
+    MeshData plain = quadMesh(0.25f, 0.75f, /*clockwise=*/true);
+    CHECK(countCovered(render(plain, orthoParams())) == 0);   // back face culled
+
+    MeshData leaf = quadMesh(0.25f, 0.75f, /*clockwise=*/true);
+    leaf.textures.push_back(solidTexture({0xFFFFFFFFu, 0xFFFFFFFFu}, 2, 1));   // fully opaque mask
+    leaf.materials[0].alphaTexture = 0;
+    FrameParams p = orthoParams();
+    p.lightDir = {0.0f, 0.0f, 1.0f};   // towards the camera (lightDir points at the light)
+    Framebuffer fb = render(leaf, p);
+    CHECK(countCovered(fb) > 2000);
+    // The geometric normal faces away (-z); flipped for the visible back side it faces the
+    // light, so the surface is fully lit (white). Unflipped it would get only ambient light.
+    CHECK(fb.color[32 * W + 32] == 0xFFFFFFFFu);
+    p.shading = Shading::Smooth;   // vertex normals (-z, like the face) are flipped the same way
+    CHECK(render(leaf, p).color[32 * W + 32] == 0xFFFFFFFFu);
+    p.lightDir = {0.0f, 0.0f, -1.0f};   // light behind the sheet: only ambient on the visible side
+    CHECK(render(leaf, p).color[32 * W + 32] != 0xFFFFFFFFu);
+}
+
+TEST(emission_is_added_to_the_lit_colour) {
+    MeshData m = quadMesh(0.25f, 0.75f);
+    m.materials[0].diffuse = {0.0f, 0.0f, 0.0f};
+    m.materials[0].emission = {1.0f, 0.5f, 0.0f};
+    for (Shading mode : {Shading::Flat, Shading::Smooth}) {
+        FrameParams p = orthoParams();
+        p.shading = mode;
+        CHECK(render(m, p).color[32 * W + 32] == 0xFFFF8000u);
+    }
+    // Emission texture modulates Ke.
+    m.textures.push_back(solidTexture({0xFF808080u, 0xFF808080u}, 2, 1));
+    m.materials[0].emissionTexture = 0;
+    m.materials[0].emission = {2.0f, 2.0f, 2.0f};
+    uint32_t c = render(m, orthoParams()).color[32 * W + 32];
+    CHECK(c == 0xFFFFFFFFu);   // 2 * 128/255 > 1, clamped
+}
+
+TEST(background_colour_fills_uncovered_pixels) {
+    FrameParams p = orthoParams();
+    p.background = 0xFF123456u;
+    Framebuffer fb = render(quadMesh(0.25f, 0.75f), p);
+    CHECK(fb.color[0] == 0xFF123456u);
+    CHECK(fb.depth[0] == 0.0f);
+    CHECK(fb.color[32 * W + 32] != 0xFF123456u);
+}
+
+TEST(parallel_backends_match_sequential_with_material_features) {
+    // Cut-outs, double-sided back faces, emission (constant and textured) and a background.
+    MeshData front = quadMesh(0.2f, 1.7f);
+    MeshData back = quadMesh(-0.3f, 0.9f, /*clockwise=*/true);
+    MeshData m;
+    for (const MeshData* part : {&front, &back}) {
+        uint32_t base = static_cast<uint32_t>(m.vertices.size());
+        for (Vertex v : part->vertices) {
+            v.position.z = part == &front ? 0.0f : 0.3f;
+            v.position.x *= part == &front ? 1.0f : 0.7f;
+            m.vertices.push_back(v);
+        }
+        for (uint32_t i : part->indices) m.indices.push_back(base + i);
+    }
+    m.textures.push_back(solidTexture({0xFF000000u, 0xFFFFFFFFu, 0xFF404040u, 0xFFC0C0C0u}, 2, 2));
+    m.textures.push_back(solidTexture({0xFF20FF80u, 0xFF8020FFu}, 2, 1));
+    Material cut;
+    cut.alphaTexture = 0;
+    cut.texture = 1;
+    cut.emission = {0.3f, 0.1f, 0.0f};
+    Material glow;
+    glow.diffuse = {0.2f, 0.2f, 0.2f};
+    glow.emission = {0.5f, 0.5f, 0.5f};
+    glow.emissionTexture = 1;
+    m.materials = {Material{}, cut, glow};
+    m.triangleMaterials = {1, 2, 1, 1};
+
+    for (Shading mode : {Shading::Flat, Shading::Smooth}) {
+        FrameParams p = orthoParams();
+        p.shading = mode;
+        p.background = 0xFF336699u;
+        Framebuffer ref = render(m, p);
+        CHECK(countCovered(ref) > 500);
+        for (const std::string& name : availableBackends()) {
+            if (name == "seq") continue;
+            BackendConfig cfg;
+            cfg.threads = 3;
+            cfg.tileSize = 16;
+            auto backend = makeBackend(name, cfg);
+            Framebuffer fb(W, H);
+            FrameStats stats;
+            backend->render(m, p, fb, stats);
+            if (fb.color != ref.color || fb.depth != ref.depth) {
+                std::fprintf(stderr, "  %s differs from seq with material features\n", name.c_str());
+                ++g_failures;
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- determinism & scenes
 
 TEST(images_are_identical_across_tile_sizes) {

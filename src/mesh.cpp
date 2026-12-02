@@ -95,7 +95,7 @@ namespace my_renderer {
             return trim(args.substr(static_cast<size_t>(fileStart)));
         }
 
-        // Parses newmtl / Kd / map_Kd from a .mtl file into `mesh`, registering names in `byName`.
+        // Parses newmtl / Kd / Ke / map_Kd / map_Ke / map_d from a .mtl file into `mesh`, registering names in `byName`.
         void loadMTL(const std::string& path, MeshData& mesh, std::unordered_map<std::string, int>& byName) {
             std::ifstream in(path);
             if (!in) {
@@ -105,6 +105,22 @@ namespace my_renderer {
             const std::string dir = directoryOf(path);
             std::unordered_map<std::string, int> textureByPath;
             Material* current = nullptr;
+
+            // Loads each image once; returns its index in mesh.textures, or -1 on failure.
+            auto loadTexture = [&](const std::string& full) -> int {
+                auto found = textureByPath.find(full);
+                if (found != textureByPath.end()) return found->second;
+                Texture tex;
+                int index = -1;
+                if (Texture::load(full, tex)) {
+                    index = static_cast<int>(mesh.textures.size());
+                    mesh.textures.push_back(std::move(tex));
+                } else {
+                    std::fprintf(stderr, "warning: could not load texture %s\n", full.c_str());
+                }
+                textureByPath[full] = index;
+                return index;
+            };
             std::string line;
             while (std::getline(in, line)) {
                 std::istringstream ss(line);
@@ -120,23 +136,15 @@ namespace my_renderer {
                     continue;
                 } else if (key == "Kd") {
                     ss >> current->diffuse.x >> current->diffuse.y >> current->diffuse.z;
-                } else if (key == "map_Kd") {
-                    std::string file = textureFileName(line.substr(line.find("map_Kd") + 6));
+                } else if (key == "Ke") {
+                    ss >> current->emission.x >> current->emission.y >> current->emission.z;
+                } else if (key == "map_Kd" || key == "map_Ke" || key == "map_d") {
+                    std::string file = textureFileName(line.substr(line.find(key) + key.size()));
                     if (file.empty()) continue;
-                    std::string full = resolvePath(dir, file);
-                    auto found = textureByPath.find(full);
-                    if (found != textureByPath.end()) {
-                        current->texture = found->second;
-                        continue;
-                    }
-                    Texture tex;
-                    if (Texture::load(full, tex)) {
-                        current->texture = static_cast<int>(mesh.textures.size());
-                        textureByPath[full] = current->texture;
-                        mesh.textures.push_back(std::move(tex));
-                    } else {
-                        std::fprintf(stderr, "warning: could not load texture %s\n", full.c_str());
-                    }
+                    int index = loadTexture(resolvePath(dir, file));
+                    if (key == "map_Kd") current->texture = index;
+                    else if (key == "map_Ke") current->emissionTexture = index;
+                    else current->alphaTexture = index;
                 }
             }
         }

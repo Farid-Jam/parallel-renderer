@@ -46,6 +46,7 @@ namespace my_renderer {
         Vec3 lightDir = {0.3f, 0.8f, 0.5f};  // world space, pointing towards the light (normalised on use)
         Shading shading = Shading::Smooth;
         bool textures = true;
+        uint32_t background = 0u;          // 0xAARRGGBB colour of pixels no triangle covers
 
         // Plain-data subset used by setup (shared with the GPU).
         SetupParams setupParams(int width, int height) const {

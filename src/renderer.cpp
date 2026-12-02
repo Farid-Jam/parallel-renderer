@@ -99,6 +99,7 @@ namespace my_renderer {
         params.farPlane = camera.farPlane;
         params.shading = shading;
         params.textures = textures;
+        params.background = 0xFF96B9DCu;   // sky blue
 
         FrameStats stats;
         backend->render(*mesh, params, framebuffer, stats);

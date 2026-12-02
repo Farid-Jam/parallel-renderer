@@ -100,7 +100,8 @@ namespace my_renderer {
         };
 
         __device__ MaterialView triangleMaterial(size_t t, const uint32_t* triMaterials, const MaterialView* materials) {
-            if (!triMaterials) return MaterialView{Vec3{1.0f, 1.0f, 1.0f}, -1};   // same as the CPU's default
+            if (!triMaterials)   // same as the CPU's default Material
+                return MaterialView{Vec3{1.0f, 1.0f, 1.0f}, -1, Vec3{0.0f, 0.0f, 0.0f}, -1, -1};
             return materials[triMaterials[t]];
         }
 
@@ -167,7 +168,7 @@ namespace my_renderer {
 
         __global__ void rasterKernel(const ScreenTri* __restrict__ tris, const uint32_t* __restrict__ tileOffsets,
             const uint32_t* __restrict__ tileTris, int tilesX, int tileSize, int width, int height,
-            const TextureView* textures, Vec3 lightDir, uint32_t* color, float* depthOut) {
+            const TextureView* textures, Vec3 lightDir, uint32_t background, uint32_t* color, float* depthOut) {
             __shared__ ScreenTri batch[kBatch];
 
             const int tile = blockIdx.x;
@@ -181,7 +182,7 @@ namespace my_renderer {
             float depth[kMaxPixelsPerSide * kMaxPixelsPerSide];
             uint32_t colour[kMaxPixelsPerSide * kMaxPixelsPerSide];
             #pragma unroll
-            for (int p = 0; p < kMaxPixelsPerSide * kMaxPixelsPerSide; ++p) { depth[p] = 0.0f; colour[p] = 0u; }
+            for (int p = 0; p < kMaxPixelsPerSide * kMaxPixelsPerSide; ++p) { depth[p] = 0.0f; colour[p] = background; }
 
             const uint32_t begin = tileOffsets[tile];
             const uint32_t end = tileOffsets[tile + 1];
@@ -217,7 +218,8 @@ namespace my_renderer {
                             const float l2 = static_cast<float>(e2) * t.invArea;
                             const float z = l0 * t.z[0] + l1 * t.z[1] + l2 * t.z[2];
                             const int p = j * kMaxPixelsPerSide + i;
-                            if (z > depth[p]) {
+                            // Cut-out pixels (alpha mask) write neither colour nor depth.
+                            if (z > depth[p] && alphaTest(t, l0, l1, l2, z, textures)) {
                                 depth[p] = z;
                                 colour[p] = shadePixel(t, l0, l1, l2, z, textures, lightDir);
                             }
@@ -354,7 +356,7 @@ namespace my_renderer {
                     dim3 block(kBlockSide, kBlockSide);
                     rasterKernel<<<grid.count(), block>>>(tris, offsets, list, grid.tilesX, grid.tileSize,
                         fb.width, fb.height, dTextureViews.data(), normalize(params.lightDir),
-                        dColor.data(), dDepth.data());
+                        params.background, dColor.data(), dDepth.data());
                     cudaCheck(cudaGetLastError(), "rasterKernel launch");
                 }
 
@@ -369,7 +371,7 @@ namespace my_renderer {
                     hasMaterials = !mesh.triangleMaterials.empty() && !mesh.materials.empty();
                     if (hasMaterials) {
                         std::vector<MaterialView> views;
-                        for (const auto& m : mesh.materials) views.push_back(MaterialView{m.diffuse, m.texture});
+                        for (const auto& m : mesh.materials) views.push_back(m.view());
                         dMaterials.upload(views.data(), views.size());
                         dTriMaterials.upload(mesh.triangleMaterials.data(), mesh.triangleMaterials.size());
                     }
@@ -574,7 +576,9 @@ namespace my_renderer {
                         dTexels.push_back(d);
                         cudaCheck(cudaMemcpy(d, tex.texels.data(), tex.texels.size() * sizeof(uint32_t),
                             cudaMemcpyHostToDevice), "upload texture");
-                        views.push_back(TextureView{tex.width, tex.height, d});
+                        TextureView view = tex.view();
+                        view.texels = d;   // same image, device copy
+                        views.push_back(view);
                     }
                     dTextureViews.reserve(views.size());
                     if (!views.empty())
