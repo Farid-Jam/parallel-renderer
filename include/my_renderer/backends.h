@@ -19,4 +19,8 @@ namespace my_renderer {
 #ifdef RENDERER_HAS_OPENMP
     std::unique_ptr<Backend> makeOpenMPBackend(const BackendConfig& config);
 #endif
+
+#ifdef RENDERER_HAS_CUDA
+    std::unique_ptr<Backend> makeCudaBackend(const BackendConfig& config);
+#endif
 }

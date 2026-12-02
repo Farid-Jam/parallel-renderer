@@ -13,9 +13,11 @@ option(BUILD_INTERACTIVE "Build the SDL2 interactive viewer (rasterizer)" ON)
 
 # -ffast-math and LTO are intentionally not used: they let the compiler reorder
 # floating-point math differently per call site, which would break bit-exact
-# image comparisons between backends.
+# image comparisons between backends. -ffp-contract=off stops the compiler fusing
+# a*b+c into one FMA instruction (GCC and Clang do so by default on x86 and ARM);
+# together with nvcc's --fmad=false this makes CPU and GPU results identical.
 if(NOT MSVC)
-    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=native> $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
 endif()
 
 include(FetchContent)
@@ -76,6 +78,13 @@ if(ENABLE_CUDA)
     enable_language(CUDA)
     set(CMAKE_CUDA_STANDARD 17)
     set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+
+    # CUDA backend (step 1: rasterization on the GPU)
+    find_package(CUDAToolkit REQUIRED)
+    target_sources(renderer_core PRIVATE src/backends/cuda.cu)
+    target_compile_definitions(renderer_core PRIVATE RENDERER_HAS_CUDA)
+    target_compile_options(renderer_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+    target_link_libraries(renderer_core PUBLIC CUDA::cudart)
 
     # Toolchain check: prints the GPU and compares shared host/device code.
     # --fmad=false stops nvcc fusing multiply-adds, so device floating point matches the host.

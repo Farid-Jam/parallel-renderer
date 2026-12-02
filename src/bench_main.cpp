@@ -196,7 +196,9 @@ static void runBenchmark(const Options& o) {
     cfg.schedule = o.schedule;
     auto backend = makeBackend(o.backend, cfg);
 
-    const std::string schedule = backend->name() == "seq" ? "-" : scheduleName(o.schedule);
+    // Scheduling only applies to the multithreaded CPU backends.
+    const bool scheduled = backend->name() == "pthreads" || backend->name() == "omp";
+    const std::string schedule = scheduled ? scheduleName(o.schedule) : "-";
     if (!o.quiet) std::printf("backend=%s threads=%d schedule=%s res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s frames=%d (+%d warmup)\n",
         backend->name().c_str(), backend->threads(), schedule.c_str(), o.width, o.height, scene.description.c_str(),
         numTris, scene.mesh.vertices.size(), o.tileSize, shadingName(o.shading), o.textures ? "on" : "off",

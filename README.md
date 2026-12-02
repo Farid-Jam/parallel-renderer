@@ -12,7 +12,7 @@ This project compares parallelization strategies for a 3D software rasterizer wr
 | Sequential (baseline) | `--backend seq` | ✅ |
 | OpenMP | `--backend omp` | ✅ |
 | POSIX threads | `--backend pthreads` | ✅ |
-| CUDA | `--backend cuda` | planned |
+| CUDA | `--backend cuda` | step 1: rasterization on the GPU (needs `-DENABLE_CUDA=ON`) |
 
 All backends are measured with the same headless benchmark across resolutions, scene complexities, thread counts and tile sizes.
 
