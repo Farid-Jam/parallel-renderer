@@ -338,6 +338,7 @@ namespace my_renderer {
         int64_t bias[3];    // top-left fill rule bias per edge
         int64_t ddx[3];     // edge value change per fixed-point unit in x
         int64_t ddy[3];     // ... and in y
+        int64_t reach[3];   // largest change of the edge value from the centre to any sample
     };
 
     RENDERER_HD inline EdgeSetup edgeSetup(const ScreenTri& t) {
@@ -349,6 +350,8 @@ namespace my_renderer {
             es.bias[i] = fillBias(X[a[i]], Y[a[i]], X[b[i]], Y[b[i]]);
             es.ddx[i] = Y[b[i]] - Y[a[i]];
             es.ddy[i] = -(X[b[i]] - X[a[i]]);
+            // Sample offsets are at most 96 units in x and y (msaaOffset).
+            es.reach[i] = 96 * ((es.ddx[i] < 0 ? -es.ddx[i] : es.ddx[i]) + (es.ddy[i] < 0 ? -es.ddy[i] : es.ddy[i]));
         }
         return es;
     }
@@ -359,6 +362,17 @@ namespace my_renderer {
     // the first covered sample) and stored in every sample the triangle wins.
     RENDERER_HD inline void msaaPixel(const ScreenTri& t, const EdgeSetup& es, int64_t e0, int64_t e1, int64_t e2,
         const TextureView* textures, const Vec3& lightDir, float* depth, uint32_t* colour) {
+        const int64_t c0 = e0 + es.bias[0], c1 = e1 + es.bias[1], c2 = e2 + es.bias[2];
+        // Fast reject: some edge excludes every sample of this pixel.
+        if (c0 + es.reach[0] < 0 || c1 + es.reach[1] < 0 || c2 + es.reach[2] < 0) return;
+        // Fast accept: every edge includes every sample, so per-sample coverage tests can be skipped.
+        const bool allInside = c0 - es.reach[0] >= 0 && c1 - es.reach[1] >= 0 && c2 - es.reach[2] >= 0;
+
+        // Cut-out mask: one mip level per pixel (from the centre), sampled at each covered sample.
+        const TextureView* mask = (t.perPixel && t.alphaTexture >= 0) ? &textures[t.alphaTexture] : nullptr;
+        float maskLod = 0.0f;
+        bool maskLodReady = false;
+
         bool wins[kMsaaSamples];
         bool any = false;
         float sl0 = 0.0f, sl1 = 0.0f, sl2 = 0.0f, sz = 0.0f;   // first winning sample
@@ -369,13 +383,33 @@ namespace my_renderer {
             const int64_t s0 = e0 + ox * es.ddx[0] + oy * es.ddy[0];
             const int64_t s1 = e1 + ox * es.ddx[1] + oy * es.ddy[1];
             const int64_t s2 = e2 + ox * es.ddx[2] + oy * es.ddy[2];
-            if (((s0 + es.bias[0]) | (s1 + es.bias[1]) | (s2 + es.bias[2])) < 0) continue;
+            if (!allInside && ((s0 + es.bias[0]) | (s1 + es.bias[1]) | (s2 + es.bias[2])) < 0) continue;
             const float l0 = static_cast<float>(s0) * t.invArea;
             const float l1 = static_cast<float>(s1) * t.invArea;
             const float l2 = static_cast<float>(s2) * t.invArea;
             const float z = l0 * t.z[0] + l1 * t.z[1] + l2 * t.z[2];
             if (!(z > depth[s])) continue;
-            if (t.perPixel && !alphaTest(t, l0, l1, l2, z, textures)) continue;
+            if (mask) {
+                float u, v;
+                interpolateUV(t, l0, l1, l2, z, u, v);
+                if (!maskLodReady) {
+                    if (mask->levelCount > 1) {
+                        // Derivatives at the pixel centre (fall back to this sample if the centre is degenerate).
+                        const float cl0 = static_cast<float>(e0) * t.invArea, cl1 = static_cast<float>(e1) * t.invArea;
+                        const float cl2 = static_cast<float>(e2) * t.invArea;
+                        const float cz = cl0 * t.z[0] + cl1 * t.z[1] + cl2 * t.z[2];
+                        if (cz > 0.0f) {
+                            float cu, cv;
+                            interpolateUV(t, cl0, cl1, cl2, cz, cu, cv);
+                            maskLod = mipLod(uvDerivatives(t, cu, cv, cz), *mask);
+                        } else {
+                            maskLod = mipLod(uvDerivatives(t, u, v, z), *mask);
+                        }
+                    }
+                    maskLodReady = true;
+                }
+                if (mask->sampleMaskLod(u, v, maskLod) < kAlphaCutoff) continue;
+            }
             depth[s] = z;
             wins[s] = true;
             if (!any) { sl0 = l0; sl1 = l1; sl2 = l2; sz = z; any = true; }
@@ -384,7 +418,7 @@ namespace my_renderer {
 
         uint32_t c = t.flatColour;
         if (t.perPixel) {
-            const bool centreInside = ((e0 + es.bias[0]) | (e1 + es.bias[1]) | (e2 + es.bias[2])) >= 0;
+            const bool centreInside = (c0 | c1 | c2) >= 0;
             if (centreInside) {
                 const float l0 = static_cast<float>(e0) * t.invArea;
                 const float l1 = static_cast<float>(e1) * t.invArea;
