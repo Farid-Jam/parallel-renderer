@@ -13,9 +13,11 @@ option(BUILD_INTERACTIVE "Build the SDL2 interactive viewer (rasterizer)" ON)
 
 # -ffast-math and LTO are intentionally not used: they let the compiler reorder
 # floating-point math differently per call site, which would break bit-exact
-# image comparisons between backends.
+# image comparisons between backends. -ffp-contract=off stops the compiler fusing
+# a*b+c into one FMA instruction (GCC and Clang do so by default on x86 and ARM);
+# together with nvcc's --fmad=false this makes CPU and GPU results identical.
 if(NOT MSVC)
-    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=native>)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-march=native> $<$<COMPILE_LANGUAGE:CXX>:-ffp-contract=off>)
 endif()
 
 include(FetchContent)
@@ -61,6 +63,37 @@ if(ENABLE_OPENMP)
     target_sources(renderer_core PRIVATE src/backends/openmp.cpp)
     target_compile_definitions(renderer_core PRIVATE RENDERER_HAS_OPENMP)
     target_link_libraries(renderer_core PRIVATE OpenMP::OpenMP_CXX)
+endif()
+
+# ---- CUDA (optional; needs nvcc, e.g. on Google Colab) ----
+option(ENABLE_CUDA "Build the CUDA backend and tools" OFF)
+if(ENABLE_CUDA)
+    if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+        if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+            set(CMAKE_CUDA_ARCHITECTURES native)   # the GPU in this machine
+        else()
+            set(CMAKE_CUDA_ARCHITECTURES 75)       # Tesla T4 (Colab)
+        endif()
+    endif()
+    enable_language(CUDA)
+    set(CMAKE_CUDA_STANDARD 17)
+    set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+
+    # CUDA backend (step 1: rasterization on the GPU)
+    find_package(CUDAToolkit REQUIRED)
+    target_sources(renderer_core PRIVATE src/backends/cuda.cu)
+    # renderer_core was created before CMAKE_CUDA_ARCHITECTURES was set above, so it
+    # didn't inherit the value; set it explicitly.
+    set_target_properties(renderer_core PROPERTIES CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+    target_compile_definitions(renderer_core PRIVATE RENDERER_HAS_CUDA)
+    target_compile_options(renderer_core PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
+    target_link_libraries(renderer_core PUBLIC CUDA::cudart)
+
+    # Toolchain check: prints the GPU and compares shared host/device code.
+    # --fmad=false stops nvcc fusing multiply-adds, so device floating point matches the host.
+    add_executable(cuda_info tools/cuda_info.cu)
+    target_include_directories(cuda_info PRIVATE include)
+    target_compile_options(cuda_info PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--fmad=false>)
 endif()
 
 # ---- Headless benchmark ----

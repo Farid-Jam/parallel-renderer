@@ -12,7 +12,8 @@ This project compares parallelization strategies for a 3D software rasterizer wr
 | Sequential (baseline) | `--backend seq` | ✅ |
 | OpenMP | `--backend omp` | ✅ |
 | POSIX threads | `--backend pthreads` | ✅ |
-| CUDA | `--backend cuda` | planned |
+| CUDA, whole pipeline | `--backend cuda` | ✅ (needs `-DENABLE_CUDA=ON`) |
+| CUDA, raster only | `--backend cuda-raster` | ✅ (needs `-DENABLE_CUDA=ON`) |
 
 All backends are measured with the same headless benchmark across resolutions, scene complexities, thread counts and tile sizes.
 
@@ -67,6 +68,22 @@ cmake --build build --config Release
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+### CUDA on Google Colab
+
+The CUDA code needs an NVIDIA GPU. On [Colab](https://colab.research.google.com), choose **Runtime → Change runtime type → T4 GPU**, then run in a notebook cell:
+
+```bash
+!nvidia-smi
+!git clone https://github.com/Farid-Jam/parallel-renderer.git
+%cd parallel-renderer
+!cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_INTERACTIVE=OFF -DENABLE_CUDA=ON -DENABLE_OPENMP=ON
+!cmake --build build -j
+!./build/cuda_info      # prints the GPU and checks shared host/device code (PASS / FAIL)
+!./build/tests
+```
+
+`ENABLE_CUDA` is off by default, so machines without `nvcc` build as normal. `raster_core.h` holds the per-pixel code shared by the CPU and GPU (`RENDERER_HD` = `__host__ __device__` under `nvcc`).
+
 ## **Benchmarking**
 
 `bench` renders a deterministic camera orbit around the scene and reports median per-stage timings.
@@ -98,7 +115,7 @@ visible triangles (median): 193192 of 412498
 | `--orbit DEG` | 360 | camera orbit covered by the measured frames |
 | `--shading MODE` | `smooth` | `flat` (per-triangle) or `smooth` (per-pixel) lighting |
 | `--textures on\|off` | `on` | use material textures |
-| `--csv FILE` | – | append a summary row (median / mean / min / max / stddev and per-stage medians). In `--benchmark` mode, overwrites the file with suite results |
+| `--csv FILE` | – | append a summary row (median / mean / min / max / stddev and per-stage medians, including `transfer_ms` for GPU copies). In `--benchmark` mode, overwrites the file with suite results |
 | `--dump FILE.ppm` | – | write the last frame as an image in a single-run mode only |
 | `--label TEXT` | – | free-form tag stored in the CSV |
 | `--benchmark` | off | run the full benchmark suite across workloads and available backends; requires `--csv FILE` |
@@ -186,6 +203,19 @@ third_party/stb/  stb_image (vendored)
 * **Synchronization:** each stage uses an OpenMP `parallel for` to distribute work. All iterations finish before the next stage begins.
 * **Scheduling:** **`--schedule static`** assigns work at the start, **`--schedule dynamic`** assigns work one item at a time as threads finish.
 * When OpenMP is enabled, the unit tests compare its colour and depth buffers against `seq` with 1, 3, and 8 threads for both schedules.
+
+### CUDA backends
+
+[`src/backends/cuda.cu`](src/backends/cuda.cu) has two backends, so the report can compare offloading one stage with offloading everything:
+
+* **`cuda-raster`**: the CPU runs transform, setup and binning as `seq` does; the screen triangles and per-tile lists are uploaded every frame and only rasterization runs on the GPU.
+* **`cuda`**: the whole pipeline runs on the GPU. The mesh, materials and textures are uploaded once, and only the finished image is copied back each frame.
+  * **transform**: 1 thread per vertex.
+  * **setup**: 1 thread per triangle. Clipping makes the output size vary, so a count pass, a prefix sum (CUB) and a write pass keep screen triangles in input order.
+  * **bin**: each screen triangle writes a (tile, triangle) pair per tile it touches; a stable radix sort by tile (CUB) groups them while keeping triangle order.
+  * **raster**: one 16×16 thread block per tile, triangles staged in shared memory, depth and colour in registers (no atomics).
+* All per-vertex, per-triangle and per-pixel maths is shared with the CPU through [`raster_core.h`](include/my_renderer/raster_core.h). With `--fmad=false` on the GPU and `-ffp-contract=off` on the CPU, both backends' images are bit-identical to `seq` (unit-tested, including clipping).
+* `transfer_ms` is host↔device copying: the triangle upload and image download for `cuda-raster`, the image download only for `cuda`. GPU stage times come from CUDA events.
 
 ### Adding a backend
 

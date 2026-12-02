@@ -17,7 +17,10 @@ namespace my_renderer {
 #ifdef RENDERER_HAS_OPENMP
                 {"omp", makeOpenMPBackend},
 #endif
-                // {"cuda", makeCudaBackend},         // TODO: CUDA backend
+#ifdef RENDERER_HAS_CUDA
+                {"cuda", makeCudaBackend},
+                {"cuda-raster", makeCudaRasterBackend},
+#endif
             };
             return backends;
         }
