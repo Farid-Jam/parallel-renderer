@@ -291,6 +291,29 @@ TEST(obj_loads_materials_textures_and_missing_normals) {
     fs::remove_all(dir);
 }
 
+TEST(mtl_texture_paths_with_backslashes_spaces_options_and_case) {
+    // Like the Amazon Bistro: Windows separators, a space in a file name, and
+    // file-name case that differs from the file on disk.
+    namespace fs = std::filesystem;
+    fs::path root = fs::temp_directory_path() / "parallel_renderer_test_paths";
+    fs::remove_all(root);
+    fs::create_directories(root / "Scene");
+    fs::create_directories(root / "Textures");
+    uint32_t px[4] = {0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu};
+    CHECK(writePPM((root / "Textures" / "Metal_ Roll_Diff.ppm").string(), px, 2, 2));
+    std::ofstream(root / "Scene" / "scene.mtl") << "newmtl m\nKd 1 1 1\nmap_Kd -s 2 2 1 ..\\textures\\metal_ roll_diff.ppm\n";
+    std::ofstream(root / "Scene" / "scene.obj")
+        << "mtllib scene.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nusemtl m\nf 1/1 2/2 3/3\n";
+
+    auto mesh = MeshData::fromOBJ((root / "Scene" / "scene.obj").string());
+    CHECK(mesh != nullptr);
+    if (mesh) {
+        CHECK(mesh->textures.size() == 1);
+        CHECK(mesh->materials.size() == 2 && mesh->materials[1].texture == 0);
+    }
+    fs::remove_all(root);
+}
+
 TEST(texture_sampling_hits_texel_centres_and_wraps) {
     Texture t;
     t.width = 2;

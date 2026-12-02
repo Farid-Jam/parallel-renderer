@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -34,6 +35,66 @@ namespace my_renderer {
             return trim(std::string(ptr, e));
         }
 
+        std::string lower(std::string s) {
+            for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return s;
+        }
+
+        // Resolves a path written in a model file: accepts Windows separators, and if
+        // the exact path doesn't exist, matches each component case-insensitively
+        // (files exported on Windows often differ in case, which matters on Linux).
+        std::string resolvePath(const std::string& dir, std::string rel) {
+            namespace fs = std::filesystem;
+            for (char& c : rel) if (c == '\\') c = '/';
+            fs::path exact = fs::path(dir) / rel;
+            std::error_code ec;
+            if (fs::exists(exact, ec)) return exact.string();
+
+            fs::path current = dir.empty() ? fs::path(".") : fs::path(dir);
+            for (const auto& part : fs::path(rel)) {
+                const std::string name = part.string();
+                if (name.empty() || name == ".") continue;
+                if (name == "..") { current /= name; continue; }
+                fs::path next = current / name;
+                if (!fs::exists(next, ec)) {
+                    const std::string wanted = lower(name);
+                    bool matched = false;
+                    for (const auto& entry : fs::directory_iterator(current, ec)) {
+                        if (lower(entry.path().filename().string()) == wanted) { next = entry.path(); matched = true; break; }
+                    }
+                    if (!matched) return exact.string();   // let the caller report the original path
+                }
+                current = next;
+            }
+            return current.string();
+        }
+
+        // File name of a map_* statement: everything after the options, which may contain spaces.
+        std::string textureFileName(const std::string& args) {
+            static const std::unordered_map<std::string, int> optionArgs = {
+                {"-blendu", 1}, {"-blendv", 1}, {"-bm", 1}, {"-boost", 1}, {"-cc", 1}, {"-clamp", 1},
+                {"-imfchan", 1}, {"-mm", 2}, {"-o", 3}, {"-s", 3}, {"-t", 3}, {"-texres", 1},
+            };
+            std::istringstream ss(args);
+            std::string token;
+            std::streampos fileStart = 0;
+            while (ss >> std::ws, fileStart = ss.tellg(), ss >> token) {
+                auto opt = optionArgs.find(token);
+                if (opt == optionArgs.end()) break;
+                // Options take up to N numeric arguments.
+                for (int i = 0; i < opt->second; ++i) {
+                    std::streampos before = ss.tellg();
+                    std::string value;
+                    if (!(ss >> value)) break;
+                    char* end = nullptr;
+                    std::strtod(value.c_str(), &end);
+                    if (end == value.c_str()) { ss.clear(); ss.seekg(before); break; }   // not a number: file name
+                }
+            }
+            if (fileStart < 0) return "";
+            return trim(args.substr(static_cast<size_t>(fileStart)));
+        }
+
         // Parses newmtl / Kd / map_Kd from a .mtl file into `mesh`, registering names in `byName`.
         void loadMTL(const std::string& path, MeshData& mesh, std::unordered_map<std::string, int>& byName) {
             std::ifstream in(path);
@@ -60,11 +121,9 @@ namespace my_renderer {
                 } else if (key == "Kd") {
                     ss >> current->diffuse.x >> current->diffuse.y >> current->diffuse.z;
                 } else if (key == "map_Kd") {
-                    // The file name is the last token (options such as -s may precede it).
-                    std::string file, token;
-                    while (ss >> token) file = token;
+                    std::string file = textureFileName(line.substr(line.find("map_Kd") + 6));
                     if (file.empty()) continue;
-                    std::string full = dir + file;
+                    std::string full = resolvePath(dir, file);
                     auto found = textureByPath.find(full);
                     if (found != textureByPath.end()) {
                         current->texture = found->second;
@@ -159,7 +218,7 @@ namespace my_renderer {
                 temp_normals.push_back({x, y, z});
             }
             else if (startsWith("mtllib")) {
-                loadMTL(dir + restOfLine(ptr + 7, end), *meshData, materialByName);
+                loadMTL(resolvePath(dir, restOfLine(ptr + 7, end)), *meshData, materialByName);
             }
             else if (startsWith("usemtl")) {
                 auto found = materialByName.find(restOfLine(ptr + 7, end));
