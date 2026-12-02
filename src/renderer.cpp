@@ -60,6 +60,13 @@ namespace my_renderer {
                     case SDLK_MINUS: case SDLK_KP_MINUS: camera.speed *= 0.5f; break;   // slower
                     case SDLK_m: msaa = msaa == 1 ? 4 : 1; break;                       // anti-aliasing
                     case SDLK_n: mipmaps = !mipmaps; break;                              // mipmapping
+                    case SDLK_p: {                                                         // print camera
+                        Vec3 p = (camera.pos - sourceOffset) * (1.0f / sourceScale) + sourceCenter;
+                        std::printf("--start %.0f,%.0f,%.0f --yaw %.0f --pitch %.0f\n",
+                            p.x, p.y, p.z, camera.yaw, camera.pitch);
+                        std::fflush(stdout);
+                        break;
+                    }
                     default: break;
                 }
             }

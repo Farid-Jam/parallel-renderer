@@ -23,6 +23,13 @@ namespace my_renderer {
 
             void run();
 
+            // Tells the viewer how model coordinates map to world coordinates (for the P key).
+            void setSourceMapping(const Vec3& center, float scale, const Vec3& offset) {
+                sourceCenter = center;
+                sourceScale = scale;
+                sourceOffset = offset;
+            }
+
         private:
             SDL_Window* window = nullptr;
             SDL_Surface* surface = nullptr;
@@ -37,6 +44,11 @@ namespace my_renderer {
 
             Camera camera;
             Mat4 modelM;
+            // World position of a point in the source model's own units:
+            // world = (p - sourceCenter) * sourceScale + sourceOffset. Used by P to print the camera.
+            Vec3 sourceCenter = {0, 0, 0};
+            float sourceScale = 1.0f;
+            Vec3 sourceOffset = {0, 0, 0};
             Mat4 viewM;
             Mat4 projM;
             Shading shading;

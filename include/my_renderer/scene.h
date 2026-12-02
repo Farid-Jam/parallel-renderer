@@ -18,6 +18,10 @@ namespace my_renderer {
         Vec3 center = {0, 0, 0};
         float radius = 1.0f;
         std::string description;
+        // How the source model's own coordinates map into the scene (single instance):
+        // scenePos = (modelPos - modelCenter) * modelScale.
+        Vec3 modelCenter = {0, 0, 0};
+        float modelScale = 1.0f;
     };
 
     // Throws std::runtime_error if the model cannot be loaded or the scene is too large.

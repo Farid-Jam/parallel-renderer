@@ -171,8 +171,12 @@ WASD to move, Space / Shift for up / down, mouse to look, `=` / `-` for speed, *
 `--inside` is for scenes you walk through, such as the Amazon Lumberyard Bistro: it scales the scene to a 50-unit radius and starts the camera at its centre.
 
 ```bash
-./rasterizer --model ../assets/models/Amazon/Exterior/exterior.obj --inside --backend pthreads --msaa 4
+# Bistro interior, starting just inside the front door looking at the bar and dining room
+./rasterizer --model ../assets/models/Amazon/Interior/interior.obj --inside --backend pthreads --msaa 4 \
+    --start -30,225,-70 --yaw -22 --pitch -12
 ```
+
+`--start X,Y,Z` (in the model file's own units), `--yaw` and `--pitch` set the starting camera. Press **P** in the viewer to print the current camera as these flags.
 
 ## **Project Layout**
 
