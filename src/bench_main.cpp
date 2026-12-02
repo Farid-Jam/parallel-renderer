@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <numeric>
@@ -39,6 +40,10 @@ namespace {
         std::string csv;
         std::string dump;
         std::string label;
+
+        // run all available backends
+        bool benchmark = false;
+        bool quiet = false;
     };
 
     void printUsage(const char* argv0) {
@@ -68,7 +73,10 @@ namespace {
             "Output\n"
             "  --csv FILE         append a summary row to FILE (header written if new)\n"
             "  --dump FILE.ppm    write the last rendered frame as a PPM image\n"
-            "  --label TEXT       free-form label stored in the CSV row\n");
+            "  --label TEXT       free-form label stored in the CSV row\n"
+            "  --benchmark        benchmark all available backends; requires --csv FILE\n"
+            "  --quiet            benchmark output status for each run will not print to the console.\n"
+        );
     }
 
     int parseInt(const std::string& flag, const char* value) {
@@ -87,6 +95,8 @@ namespace {
         for (int i = 1; i < argc; ++i) {
             std::string a = argv[i];
             if (a == "--help" || a == "-h") { printUsage(argv[0]); std::exit(0); }
+            if (a == "--benchmark") { o.benchmark = true; continue; }
+            if (a == "--quiet") { o.quiet = true; continue; }
             if (i + 1 >= argc) throw std::invalid_argument("missing value for " + a);
             const char* v = argv[++i];
             if (a == "--backend") o.backend = v;
@@ -176,81 +186,173 @@ namespace {
     }
 }
 
-int main(int argc, char** argv) {
-    try {
-        Options o = parseArgs(argc, argv);
+static void runBenchmark(const Options& o) {
+    Scene scene = buildScene(o.scene);
+    const size_t numTris = scene.mesh.indices.size() / 3;
 
-        Scene scene = buildScene(o.scene);
-        const size_t numTris = scene.mesh.indices.size() / 3;
+    BackendConfig cfg;
+    cfg.threads = o.threads;
+    cfg.tileSize = o.tileSize;
+    cfg.schedule = o.schedule;
+    auto backend = makeBackend(o.backend, cfg);
 
-        BackendConfig cfg;
-        cfg.threads = o.threads;
-        cfg.tileSize = o.tileSize;
-        cfg.schedule = o.schedule;
-        auto backend = makeBackend(o.backend, cfg);
+    const std::string schedule = backend->name() == "seq" ? "-" : scheduleName(o.schedule);
+    if (!o.quiet) std::printf("backend=%s threads=%d schedule=%s res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s frames=%d (+%d warmup)\n",
+        backend->name().c_str(), backend->threads(), schedule.c_str(), o.width, o.height, scene.description.c_str(),
+        numTris, scene.mesh.vertices.size(), o.tileSize, shadingName(o.shading), o.textures ? "on" : "off",
+        o.frames, o.warmup);
 
-        const std::string schedule = backend->name() == "seq" ? "-" : scheduleName(o.schedule);
-        std::printf("backend=%s threads=%d schedule=%s res=%dx%d scene=%s triangles=%zu vertices=%zu tile=%d shading=%s textures=%s frames=%d (+%d warmup)\n",
-            backend->name().c_str(), backend->threads(), schedule.c_str(), o.width, o.height, scene.description.c_str(),
-            numTris, scene.mesh.vertices.size(), o.tileSize, shadingName(o.shading), o.textures ? "on" : "off",
-            o.frames, o.warmup);
+    Framebuffer fb(o.width, o.height);
+    std::vector<FrameStats> samples;
+    samples.reserve(o.frames);
+    for (int f = -o.warmup; f < o.frames; ++f) {
+        float angle = f < 0 ? 0.0f : o.orbitDegrees * f / o.frames;
+        FrameStats st;
+        backend->render(scene.mesh, orbitCamera(scene, angle, o), fb, st);
+        if (f >= 0) samples.push_back(st);
+    }
 
-        Framebuffer fb(o.width, o.height);
-        std::vector<FrameStats> samples;
-        samples.reserve(o.frames);
-        for (int f = -o.warmup; f < o.frames; ++f) {
-            float angle = f < 0 ? 0.0f : o.orbitDegrees * f / o.frames;
-            FrameStats st;
-            backend->render(scene.mesh, orbitCamera(scene, angle, o), fb, st);
-            if (f >= 0) samples.push_back(st);
+    auto total = column(samples, [](const FrameStats& s) { return s.totalMs; });
+    double med = median(total);
+    double mean = std::accumulate(total.begin(), total.end(), 0.0) / total.size();
+    double var = 0.0;
+    for (double t : total) var += (t - mean) * (t - mean);
+    double stddev = std::sqrt(var / total.size());
+    double mn = *std::min_element(total.begin(), total.end());
+    double mx = *std::max_element(total.begin(), total.end());
+    double clearMed = median(column(samples, [](const FrameStats& s) { return s.clearMs; }));
+    double xformMed = median(column(samples, [](const FrameStats& s) { return s.transformMs; }));
+    double setupMed = median(column(samples, [](const FrameStats& s) { return s.setupMs; }));
+    double binMed = median(column(samples, [](const FrameStats& s) { return s.binMs; }));
+    double rasterMed = median(column(samples, [](const FrameStats& s) { return s.rasterMs; }));
+    double visibleMed = median(column(samples, [](const FrameStats& s) { return s.visibleTriangles; }));
+
+    if (!o.quiet) std::printf("frame ms: median %.3f  mean %.3f  min %.3f  max %.3f  stddev %.3f  (%.1f fps)\n",
+        med, mean, mn, mx, stddev, 1000.0 / med);
+    if (!o.quiet) std::printf("stage median ms: clear %.3f  transform %.3f  setup %.3f  bin %.3f  raster %.3f\n",
+        clearMed, xformMed, setupMed, binMed, rasterMed);
+    if (!o.quiet) std::printf("visible triangles (median): %.0f of %zu\n", visibleMed, numTris);
+
+    if (!o.dump.empty()) {
+        if (!writePPM(o.dump, fb.color.data(), fb.width, fb.height))
+            throw std::runtime_error("could not write " + o.dump);
+        std::printf("wrote %s\n", o.dump.c_str());
+    }
+
+    if (!o.csv.empty()) {
+        const bool has_content = std::ifstream(o.csv).peek() != std::char_traits<char>::eof();
+        std::ofstream out(o.csv, std::ios::app);
+        if (!out) throw std::runtime_error("could not open " + o.csv);
+        if (!has_content) {
+            out << "label,backend,threads,schedule,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,frames,warmup,"
+                    "total_median_ms,total_mean_ms,total_min_ms,total_max_ms,total_stddev_ms,"
+                    "clear_ms,transform_ms,setup_ms,bin_ms,raster_ms\n";
         }
+        out << csvEscape(o.label) << ',' << backend->name() << ',' << backend->threads() << ',' << schedule << ','
+            << o.width << ',' << o.height << ',' << csvEscape(scene.description) << ',' << numTris << ','
+            << visibleMed << ',' << o.tileSize << ',' << shadingName(o.shading) << ','
+            << (o.textures ? "on" : "off") << ',' << o.frames << ',' << o.warmup << ','
+            << med << ',' << mean << ',' << mn << ',' << mx << ',' << stddev << ','
+            << clearMed << ',' << xformMed << ',' << setupMed << ',' << binMed << ',' << rasterMed << '\n';
+    }
+}
 
-        auto total = column(samples, [](const FrameStats& s) { return s.totalMs; });
-        double med = median(total);
-        double mean = std::accumulate(total.begin(), total.end(), 0.0) / total.size();
-        double var = 0.0;
-        for (double t : total) var += (t - mean) * (t - mean);
-        double stddev = std::sqrt(var / total.size());
-        double mn = *std::min_element(total.begin(), total.end());
-        double mx = *std::max_element(total.begin(), total.end());
-        double clearMed = median(column(samples, [](const FrameStats& s) { return s.clearMs; }));
-        double xformMed = median(column(samples, [](const FrameStats& s) { return s.transformMs; }));
-        double setupMed = median(column(samples, [](const FrameStats& s) { return s.setupMs; }));
-        double binMed = median(column(samples, [](const FrameStats& s) { return s.binMs; }));
-        double rasterMed = median(column(samples, [](const FrameStats& s) { return s.rasterMs; }));
-        double visibleMed = median(column(samples, [](const FrameStats& s) { return s.visibleTriangles; }));
 
-        std::printf("frame ms: median %.3f  mean %.3f  min %.3f  max %.3f  stddev %.3f  (%.1f fps)\n",
-            med, mean, mn, mx, stddev, 1000.0 / med);
-        std::printf("stage median ms: clear %.3f  transform %.3f  setup %.3f  bin %.3f  raster %.3f\n",
-            clearMed, xformMed, setupMed, binMed, rasterMed);
-        std::printf("visible triangles (median): %.0f of %zu\n", visibleMed, numTris);
+static void run_benchmark(const Options& options) {
+    // require a new CSV file so that this benchmark result doesn't override previous runs
+    if (options.csv.empty()) throw std::invalid_argument("--benchmark requires --csv <FILE>");
+    // because multiple runs occur for a single benchmark (assuming more than 1 backend is available), we can't use the same dump
+    if (!options.dump.empty()) throw std::invalid_argument("--dump is not supported for non-single runs");
+    // clear the CSV file
+    {
+        std::ofstream out(options.csv, std::ios::trunc);
+        if (!out) throw std::runtime_error("could not open " + options.csv);
+    }
 
-        if (!o.dump.empty()) {
-            if (!writePPM(o.dump, fb.color.data(), fb.width, fb.height))
-                throw std::runtime_error("could not write " + o.dump);
-            std::printf("wrote %s\n", o.dump.c_str());
+    struct workload
+    {
+        int width;
+        int height;
+        int triangles;
+    };
+
+    const std::vector<workload> workloads = 
+    {
+        {640, 480, 20000}, {640, 480, 100000}, {1280, 720, 20000}, {1280, 720, 100000},
+    };
+
+    // only run the backends available in the current build
+    const std::vector<std::string> backends = availableBackends();
+    for (const char* name : {"omp", "pthreads", "cuda"}) 
+    {
+        // message prior to runs to alert the user that a particular backend is not included in this benchmark
+        if (std::find(backends.begin(), backends.end(), name) == backends.end())
+        {
+            std::cout << "skipping " << name << " because it is unavailable for the current build." << std::endl;
         }
+    }
 
-        if (!o.csv.empty()) {
-            bool exists = static_cast<bool>(std::ifstream(o.csv));
-            std::ofstream out(o.csv, std::ios::app);
-            if (!out) throw std::runtime_error("could not open " + o.csv);
-            if (!exists) {
-                out << "label,backend,threads,schedule,width,height,scene,triangles,visible_triangles,tile_size,shading,textures,frames,warmup,"
-                       "total_median_ms,total_mean_ms,total_min_ms,total_max_ms,total_stddev_ms,"
-                       "clear_ms,transform_ms,setup_ms,bin_ms,raster_ms\n";
+    // quick mode runs 1 workload and 1 trial, a full benchmark runs 3 per workload
+    const int repetitions = 3;
+    const size_t workload_count = workloads.size();
+
+    for (size_t i = 0; i < workload_count; i++) 
+    {
+        const auto& workload = workloads[i];
+
+        // keep shared options
+        Options run = options;
+        // apply workloads resolution and sphere size
+        run.width = workload.width;
+        run.height = workload.height;
+        run.scene = SceneSpec{};
+        run.scene.sphereTriangles = workload.triangles;
+
+        for (int trial = 1; trial <= repetitions; ++trial)
+        {
+            run.label = 
+                std::to_string(workload.width) + "x" +
+                std::to_string(workload.height) + "-sphere" +
+                std::to_string(workload.triangles) + "-trial" +
+                std::to_string(trial);
+
+            for (const auto& backend : backends)
+            {
+                run.backend = backend;
+                if (backend == "omp" || backend == "pthreads")
+                {
+                    for (int threads : {1, 2, 4, 8})
+                    {
+                        run.threads = threads;
+                        runBenchmark(run);
+                    }
+                } 
+                else 
+                {
+                    run.threads = 1;
+                    runBenchmark(run);
+                }
             }
-            out << csvEscape(o.label) << ',' << backend->name() << ',' << backend->threads() << ',' << schedule << ','
-                << o.width << ',' << o.height << ',' << csvEscape(scene.description) << ',' << numTris << ','
-                << visibleMed << ',' << o.tileSize << ',' << shadingName(o.shading) << ','
-                << (o.textures ? "on" : "off") << ',' << o.frames << ',' << o.warmup << ','
-                << med << ',' << mean << ',' << mn << ',' << mx << ',' << stddev << ','
-                << clearMed << ',' << xformMed << ',' << setupMed << ',' << binMed << ',' << rasterMed << '\n';
         }
-    } catch (const std::exception& e) {
-        std::fprintf(stderr, "error: %s\n", e.what());
+
+    }
+    std::cout << "Benchmark results saved to " << options.csv << std::endl;
+}
+
+int main (int argc, char** argv) 
+{
+    try 
+    {
+        const Options options = parseArgs(argc, argv);
+
+        if (options.benchmark) run_benchmark(options);
+        else runBenchmark(options);
+
+        return 0;
+    } 
+    catch (std::exception& e)
+    {
+        std::cout << "error: " << e.what() << std::endl;
         return 1;
     }
-    return 0;
 }

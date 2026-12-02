@@ -98,9 +98,11 @@ visible triangles (median): 193192 of 412498
 | `--orbit DEG` | 360 | camera orbit covered by the measured frames |
 | `--shading MODE` | `smooth` | `flat` (per-triangle) or `smooth` (per-pixel) lighting |
 | `--textures on\|off` | `on` | use material textures |
-| `--csv FILE` | – | append a summary row (median / mean / min / max / stddev and per-stage medians) |
-| `--dump FILE.ppm` | – | write the last frame as an image |
+| `--csv FILE` | – | append a summary row (median / mean / min / max / stddev and per-stage medians). In `--benchmark` mode, overwrites the file with suite results |
+| `--dump FILE.ppm` | – | write the last frame as an image in a single-run mode only |
 | `--label TEXT` | – | free-form tag stored in the CSV |
+| `--benchmark` | off | run the full benchmark suite across workloads and available backends; requires `--csv FILE` |
+| `--quiet` | off | suppress per-trial console output |
 
 ### Correctness check
 
@@ -110,6 +112,24 @@ visible triangles (median): 193192 of 412498
 ./imgdiff ref.ppm omp.ppm                  # exit 0 if identical
 ./imgdiff ref.ppm cuda.ppm --tolerance 1 --max-pixels 100
 ```
+
+### Benchmarking Suite
+
+Use `--benchmark --csv FILE` to compare every backend in the current build.
+
+Add `--quiet` to hide the output for each trial.
+
+Run from the repository root after building in Release mode:
+
+```bash
+./build/bench --benchmark --csv build/benchmark-full.csv
+```
+
+The suite crosses two resolutions (`640x480` and `1280x720`) with two sphere sizes. It runs three iterations per configuration.
+
+- `seq` runs once per workload and trial as the baseline.
+- `omp` and `pthreads` run at 1, 2, 4, and 8 threads when they are available in the build.
+- Unavailable backends are skipped, and a message at the beggining of benchmarking states which backends will be skipped.
 
 ### Unit tests
 
