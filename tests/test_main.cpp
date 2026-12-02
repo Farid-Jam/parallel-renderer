@@ -240,8 +240,9 @@ TEST(lighting_is_in_world_space) {
             for (size_t i = 0; i < fb.depth.size(); ++i)
                 if (fb.depth[i] > 0.0f) { colours[k] = fb.color[i]; break; }
         }
-        // Lambert: 0.15 + 0.85 * cos(45 deg) = 0.751 -> 192
-        uint32_t expected = 0xFF000000u | (192u << 16) | (192u << 8) | 192u;
+        // Surface normal +z, light 45 degrees above it: same value from both cameras.
+        const float light = lambert({0.0f, 0.0f, 1.0f}, normalize(Vec3{0.0f, 1.0f, 1.0f}));
+        uint32_t expected = packColour(light, light, light);
         CHECK(colours[0] == expected);
         CHECK(colours[1] == expected);
     }
@@ -398,12 +399,14 @@ TEST(cut_out_materials_are_double_sided) {
     Framebuffer fb = render(leaf, p);
     CHECK(countCovered(fb) > 2000);
     // The geometric normal faces away (-z); flipped for the visible back side it faces the
-    // light, so the surface is fully lit (white). Unflipped it would get only ambient light.
-    CHECK(fb.color[32 * W + 32] == 0xFFFFFFFFu);
+    // light, so the surface gets full sun. Unflipped it would get only ambient light.
+    const float lit = lambert({0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 1.0f});
+    const uint32_t litColour = packColour(lit, lit, lit);
+    CHECK(fb.color[32 * W + 32] == litColour);
     p.shading = Shading::Smooth;   // vertex normals (-z, like the face) are flipped the same way
-    CHECK(render(leaf, p).color[32 * W + 32] == 0xFFFFFFFFu);
+    CHECK(render(leaf, p).color[32 * W + 32] == litColour);
     p.lightDir = {0.0f, 0.0f, -1.0f};   // light behind the sheet: only ambient on the visible side
-    CHECK(render(leaf, p).color[32 * W + 32] != 0xFFFFFFFFu);
+    CHECK(render(leaf, p).color[32 * W + 32] != litColour);
 }
 
 TEST(emission_is_added_to_the_lit_colour) {

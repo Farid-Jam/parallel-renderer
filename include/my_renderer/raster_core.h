@@ -19,7 +19,11 @@ namespace my_renderer {
     constexpr int kSubpixelBits = 8;
     constexpr int64_t kSubpixelScale = int64_t(1) << kSubpixelBits;   // fixed-point units per pixel
     constexpr int64_t kSubpixelHalf = kSubpixelScale / 2;            // pixel centre offset
-    constexpr float kAmbient = 0.15f;
+    // Lighting: hemisphere ambient (a soft sky light that reaches every surface,
+    // brighter on surfaces facing up than down) plus one directional "sun".
+    constexpr float kAmbientSky = 0.50f;      // ambient on a surface facing straight up
+    constexpr float kAmbientGround = 0.25f;   // ambient on a surface facing straight down
+    constexpr float kSunStrength = 0.60f;     // added on a surface facing the sun
 
     // Geometry is clipped to |x|, |y| <= kGuardBand * w. Inside that band triangles
     // are only clamped to the screen by their bounding box; the band keeps
@@ -196,12 +200,17 @@ namespace my_renderer {
             }
     };
 
-    // Lambert diffuse plus ambient; `n` need not be normalised, `lightDir` must be.
+    // Light reaching a surface with normal `n` (need not be normalised; world space, y up):
+    // hemisphere ambient blended by how much the surface faces up, plus Lambert diffuse
+    // from the sun direction `lightDir` (normalised, pointing towards the light).
     RENDERER_HD inline float lambert(const Vec3& n, const Vec3& lightDir) {
         float len2 = dot(n, n);
-        if (len2 < 1e-24f) return kAmbient;
-        float ndotl = dot(n, lightDir) / sqrtf(len2);
-        return kAmbient + (1.0f - kAmbient) * (ndotl > 0.0f ? ndotl : 0.0f);
+        if (len2 < 1e-24f) return 0.5f * (kAmbientSky + kAmbientGround);
+        float invLen = 1.0f / sqrtf(len2);
+        float up = 0.5f + 0.5f * (n.y * invLen);    // 1 facing up, 0 facing down
+        float ambient = kAmbientGround + (kAmbientSky - kAmbientGround) * up;
+        float ndotl = dot(n, lightDir) * invLen;
+        return ambient + kSunStrength * (ndotl > 0.0f ? ndotl : 0.0f);
     }
 
     RENDERER_HD inline uint32_t toByte(float c) {
