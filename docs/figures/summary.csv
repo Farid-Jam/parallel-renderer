@@ -1,0 +1,25 @@
+machine,scene,backend,threads,frame_ms,speedup_vs_seq,clear,transform,setup,bin,raster,transfer
+colab,Erato statue,seq,1,125.51,1.00,2.59,20.41,40.98,6.25,54.64,0.00
+colab,Erato statue,omp,2,98.10,1.28,7.97,16.26,32.89,4.03,36.61,0.00
+colab,Erato statue,pthreads,2,98.64,1.27,7.96,16.41,32.62,4.15,36.28,0.00
+colab,Erato statue,cuda-raster,1,105.01,1.20,0.00,20.83,42.55,7.16,18.68,11.71
+colab,Erato statue,cuda,1,17.46,7.19,0.00,0.73,1.71,0.35,10.20,4.04
+colab,Bistro interior,seq,1,667.56,1.00,2.62,12.46,82.66,17.92,554.60,0.00
+colab,Bistro interior,omp,2,533.18,1.25,7.82,10.24,65.94,10.68,430.89,0.00
+colab,Bistro interior,pthreads,2,538.52,1.24,7.87,10.91,67.55,10.84,443.10,0.00
+colab,Bistro interior,cuda-raster,1,194.53,3.43,0.00,14.00,86.75,18.77,45.29,20.75
+colab,Bistro interior,cuda,1,32.72,20.40,0.00,0.45,1.42,0.64,25.97,4.06
+colab,Bistro exterior,seq,1,876.57,1.00,2.57,52.20,87.55,15.16,711.65,0.00
+colab,Bistro exterior,omp,2,639.59,1.37,7.86,40.59,73.44,11.02,508.58,0.00
+colab,Bistro exterior,pthreads,2,600.91,1.46,7.83,38.98,60.24,9.05,483.97,0.00
+colab,Bistro exterior,cuda-raster,1,223.52,3.92,0.00,48.64,76.26,15.99,61.83,18.43
+colab,Bistro exterior,cuda,1,60.52,14.48,0.00,1.69,2.08,0.55,51.78,4.02
+m1,Erato statue,seq,1,47.98,1.00,0.73,7.74,16.48,1.07,21.91,0.00
+m1,Erato statue,omp,8,15.30,3.14,1.03,3.33,4.69,0.94,5.24,0.00
+m1,Erato statue,pthreads,8,13.98,3.43,0.89,2.98,4.24,0.75,5.12,0.00
+m1,Bistro interior,seq,1,268.08,1.00,0.73,4.77,31.35,2.33,229.02,0.00
+m1,Bistro interior,omp,8,61.23,4.38,0.87,1.83,7.37,1.66,49.81,0.00
+m1,Bistro interior,pthreads,8,65.27,4.11,0.86,1.86,7.70,1.62,53.08,0.00
+m1,Bistro exterior,seq,1,344.15,1.00,0.72,18.47,27.66,2.41,288.72,0.00
+m1,Bistro exterior,omp,8,78.80,4.37,0.90,7.01,7.74,1.48,60.79,0.00
+m1,Bistro exterior,pthreads,8,78.99,4.36,0.86,7.05,8.06,1.65,61.52,0.00

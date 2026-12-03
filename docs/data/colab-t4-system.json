@@ -1,0 +1,23 @@
+{
+  "date": "2026-12-02T22:15:49",
+  "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+  "cpu_count": 2,
+  "python": "3.13.16",
+  "cpu_model": "Intel(R) Xeon(R) CPU @ 2.00GHz",
+  "gpu": "Tesla T4, 580.82.07, 15360 MiB",
+  "commit": "f96e00a",
+  "branch": "bench-scenes",
+  "build_dir": "/content/parallel-renderer/build",
+  "backends": [
+    "seq",
+    "omp",
+    "pthreads",
+    "cuda-raster",
+    "cuda"
+  ],
+  "reps": 3,
+  "frames": 20,
+  "warmup": 3,
+  "threads": 2,
+  "configs": 88
+}

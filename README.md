@@ -17,6 +17,8 @@ This project compares parallelization strategies for a 3D software rasterizer wr
 
 All backends are measured with the same headless benchmark across resolutions, scene complexities, thread counts and tile sizes.
 
+**Results:** see the [project report](docs/report.md) (charts in [`docs/figures/`](docs/figures), raw data in [`docs/data/`](docs/data)).
+
 ## **The Pipeline**
 
 Every backend runs the same five stages per frame. The stage functions live in [`src/pipeline.cpp`](src/pipeline.cpp) and contain no threading code.
@@ -145,6 +147,12 @@ The Bistro scenes are viewed from inside (front door / street level) and the cam
 ```bash
 python3 scripts/benchmark_sweep.py --quick    # smoke test: 1 repetition, 3 frames (~2 min)
 python3 scripts/benchmark_sweep.py            # full sweep: 3 repetitions, 20 frames
+```
+
+[`scripts/plot_results.py`](scripts/plot_results.py) draws the report's charts from a GPU-machine CSV and a CPU-machine CSV (needs matplotlib):
+
+```bash
+python3 scripts/plot_results.py --gpu docs/data/colab-t4.csv --cpu docs/data/m1-gcc.csv --out docs/figures
 ```
 
 ### Correctness check
