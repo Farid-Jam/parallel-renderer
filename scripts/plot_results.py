@@ -217,7 +217,7 @@ def complexity_chart(gpu, cpu, out):
         ax.set_title(title)
         ax.legend(fontsize=8.5)
     axes[0].set_ylabel("frame time (ms, log scale)")
-    fig.suptitle("Frame time vs triangle count (sphere grid, 1920×1080)", x=0.01, ha="left",
+    fig.suptitle("Frame time vs triangle count (generated UV sphere, 1920×1080, untextured)", x=0.01, ha="left",
                  fontweight="bold", y=1.02)
     save(fig, out, "5_complexity")
 

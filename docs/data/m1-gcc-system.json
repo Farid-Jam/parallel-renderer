@@ -1,0 +1,21 @@
+{
+  "date": "2026-12-02T18:36:46",
+  "platform": "macOS-15.7.3-arm64-arm-64bit",
+  "cpu_count": 8,
+  "python": "3.11.4",
+  "cpu_model": "arm",
+  "gpu": null,
+  "commit": "c4f5f83",
+  "branch": "main",
+  "build_dir": "build-gcc",
+  "backends": [
+    "seq",
+    "omp",
+    "pthreads"
+  ],
+  "reps": 3,
+  "frames": 20,
+  "warmup": 3,
+  "threads": 8,
+  "configs": 61
+}
